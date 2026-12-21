@@ -106,7 +106,7 @@ def main():
     loop = S.VirtualLoop()
     asyncio.set_event_loop(loop)
     rc = loop.run_until_complete(asyncio.wait_for(run_tests.main(["--battery", "full", "--out", out]), 3600))
-    files = glob.glob(os.path.join(out, "*.csv"))
+    files = glob.glob(os.path.join(out, "q17_*.csv"))
     assert rc == 0 and len(files) == 1, (rc, files)
     rows = list(csv.DictReader(open(files[0], encoding="utf-8-sig")))
     by = {}
@@ -134,6 +134,15 @@ def main():
         assert by[t][0]["gyro_ok"] == "0" and by[t][0]["q18_pass"] == "dat", by[t][0]
     for r in rows:
         assert r["battery_v"] != "" and r["robot_result"] != "", r
+    # every wheel run has its trace file (lệnh bench "trace"), with the samples of that run
+    for r in rows:
+        assert r["trace_file"].startswith("trace_"), r
+        tr = list(csv.DictReader(open(os.path.join(out, r["trace_file"]), encoding="utf-8")))
+        assert len(tr) >= 5 and set(tr[0]) == set(run_tests.TRACE_COLS), (r["test"], len(tr))
+    tr = list(csv.DictReader(open(os.path.join(out, by["speed_1"][0]["trace_file"]), encoding="utf-8")))
+    assert 90 <= len(tr) <= 110 and float(tr[-1]["left_deg"]) - float(tr[0]["left_deg"]) > 40, len(tr)
+    n_tr = len(glob.glob(os.path.join(out, "trace_*.csv")))
+    assert n_tr == len(rows), (n_tr, len(rows))
     print("PASS sim_bench bước 1: %d dòng CSV, %d câu hỏi, file %s" % (len(rows), len(asked), files[0]))
     for t in ("speed_1", "speed_10", "forward_30", "turn_90", "turn_360", "block_left", "fault_weak"):
         r = by[t][0]

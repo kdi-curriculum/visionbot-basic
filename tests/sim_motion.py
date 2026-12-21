@@ -81,6 +81,10 @@ class Plant:
         self.th = [0.0, 0.0]         # motor angle in driver frame (deg)
         self.w = [0.0, 0.0]          # motor speed in driver frame (deg/s)
         self.stiction = [31.0, 29.0]
+        self.kinetic = [20.0, 20.0]  # duty (%) lost to friction once the wheel turns fast
+        # Stribeck friction (stick-slip, tests/sim_smooth.py): 0 = off; otherwise the friction falls from
+        # `stiction` at rest to `kinetic` over this many deg/s, so a slow wheel needs more duty than a fast one
+        self.stribeck_dps = 0.0
         self.full = [1650.0, 1500.0]  # deg/s at 100% (left wheel ~10% faster, as measured 29/11)
         self.battery = 1.0
         self.blocked = [False, False]
@@ -153,7 +157,10 @@ class Plant:
             elif u == 0:
                 w += (0 - w) * min(1, dt / 0.03)  # 13/10: wheel coasts ~30 deg after power off
             else:
-                target = math.copysign(max(0.0, abs(u) - 20) / 80 * self.full[i] * self.battery, u)
+                kin = self.kinetic[i]
+                if self.stribeck_dps > 0:
+                    kin += (self.stiction[i] - kin) * math.exp(-abs(w) / self.stribeck_dps)
+                target = math.copysign(max(0.0, abs(u) - kin) / 80 * self.full[i] * self.battery, u)
                 w += (target - w) * min(1, dt / 0.06)
             self.w[i] = w
             self.th[i] += w * dt
@@ -470,6 +477,55 @@ async def t_low_speed(out):
     return '; '.join(worst)
 
 
+async def t_smooth_low_speed(out):
+    # stick-slip plant (Stribeck friction, tests/sim_smooth.py has the full table): at speed 1 and 2 the wheels
+    # move in regular steps without long stands, at speed 50 the heading does not wobble (before 22/12, with the
+    # relay boost: stands of 700-950 ms at speed 1, heading wobble 4.9-7.4 deg peak to peak at speed 50)
+    res = []
+    for low in (False, True):
+        for sp, sec in ((1, 4), (2, 4), (50, 1.5)):
+            r = new_robot()
+            PLANT.stribeck_dps = 40.0
+            if low:
+                PLANT.battery = 0.75
+                PLANT.stiction = [36.0, 34.0]
+            await r.setup()
+            rows = []
+            t0 = time.ticks_ms()
+            orig = r._drive
+
+            def drive(l, rr, orig=orig, rows=rows, t0=t0, r=r):
+                orig(l, rr)
+                rows.append((time.ticks_ms() - t0, r.left.pos, r.right.pos, PLANT.heading))
+
+            r._drive = drive
+            r.log = []
+            ok = await r.move_time('forward', sec, sp)
+            assert ok, r.last_result
+            steady = [row for row in rows if row[0] >= 600]
+            name = '%s tốc độ %d' % ('pin yếu' if low else 'pin đầy', sp)
+            if sp <= 2:
+                wl = wheel_still_max_ms(steady, 1)
+                wr = wheel_still_max_ms(steady, 2)
+                bench = max(wheel_still_max_ms(r.log, 1), wheel_still_max_ms(r.log, 2))
+                assert wl < 400 and wr < 400 and bench < 500, (name, wl, wr, bench)
+                res.append('%s: đứng tối đa %d/%d ms (bench %d)' % (name, wl, wr, bench))
+            else:
+                n = len(steady)
+                mt = sum(row[0] for row in steady) / n
+                mh = sum(row[3] for row in steady) / n
+                k = sum((row[0] - mt) * (row[3] - mh) for row in steady) / sum((row[0] - mt) ** 2 for row in steady)
+                rest = [row[3] - mh - k * (row[0] - mt) for row in steady]
+                wob = max(rest) - min(rest)
+                assert wob < 1.5, (name, wob)
+                res.append('%s: hướng lắc %.2f độ' % (name, wob))
+            for task in asyncio.all_tasks():
+                if task is not asyncio.current_task():
+                    task.cancel()
+            await asyncio.sleep(0.01)
+    return '; '.join(res)
+
+
 async def t_blocked_wheel(out):
     r = new_robot()
     await r.setup()
@@ -696,7 +752,7 @@ async def t_restart_without_reset(out):
 
 TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
-         t_wheels_and_stop, t_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
+         t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
          t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
 
 

@@ -17,7 +17,9 @@
 #
 # Every wheel follows a reference angle on its encoder (position control, no speed PID): the reference moves
 # at the wanted speed, a wheel that falls behind gets more duty until it moves. That is what keeps speed 1-2
-# running and compensates a weak battery. Straight: encoders measure the distance, the gyro holds the heading.
+# running and compensates a weak battery. Below about speed 6 the wheel moves in regular short pulses whose strength
+# is learned, so a sticky wheel steps forward evenly instead of sticking and slipping (22/12).
+# Straight: encoders measure the distance, the gyro holds the heading.
 # Turn in place: encoders drive the wheels, the gyro decides when to stop (wheels slip a lot when turning).
 # Angle convention: turning right (clockwise seen from above) increases the angle.
 import asyncio
@@ -65,12 +67,22 @@ class _Wheel:
         self.prog_pos = 0.0       # stall detection: position at last progress
         self.prog_t = 0
         self.out = 0              # last duty sent (%)
+        self.ph = 1.0
+        self.ppos = 0.0
+        self.fired = False
+        self.pon = 0.0            # pulse mode: pulse length (s) of the current period
+        self.pulse = 0.0          # pulse mode: learned extra duty (%), kept from one command to the next
+        self.miss = 0             # pulse mode: pulses in a row that did not move the wheel
 
     def sync(self, now):
         self.ref = self.pos
         self.boost = 0.0
         self.prog_pos = self.pos
         self.prog_t = now
+        self.ph = 1.0             # pulse mode: time (s) in the current period; 1.0 starts a new period at once
+        self.ppos = self.pos      # pulse mode: position at the start of the period
+        self.fired = False        # pulse mode: the current period has a pulse
+        self.miss = 0
 
 
 class VisionBot:
@@ -87,6 +99,17 @@ class VisionBot:
             'lag_max': 40.0,       # deg: the reference waits when a wheel is this far behind
             'accel': 1200.0, 'decel': 1200.0,  # wheel deg/s^2
             'v_min': 30.0,         # wheel deg/s on the final approach
+            # smoother wheels (22/12, tests/sim_smooth.py): smooth 0 = the old controller (_wheel_out_v1)
+            'smooth': 1,
+            'pulse_dps': 70.0,     # wheel deg/s: below this speed the wheel moves in regular pulses
+            'pulse_ms': 100, 'pulse_on_ms': 20,  # period and pulse length
+            'pulse_up': 2.0, 'pulse_down': 1.0, 'pulse_floor': 10.0,  # % per period: adapt the pulse strength
+            'pulse_min': 0.3,      # deg: a pulse that moves the wheel less than this did not move it
+            'pulse_cut': 0.5,      # deg: the pulse ends early when the wheel gets this far ahead
+            'pulse_stretch': 3.0,  # a wheel behind by k steps gets pulses k times longer, at most this
+            'boost_ki': 2.0,       # % per deg x s: boost integrates the lag above pulse_dps
+            'push_back': 15.0,     # deg: a wheel this far ahead of its reference is pushed back
+            'comp_ramp': 2.0,      # %: friction duty fades from full to 0 over this much negative ff + kp*e
             # straight: heading hold, wheel deg per robot deg of error (P) and per robot deg x s (I), limit.
             # main_ble.py used P = 4 without I; here a wheel offset of 1.79 deg already turns the robot 1 deg,
             # so P = 4 oscillated in the simulation (+-5 deg). The I term removes the steady offset caused by
@@ -111,6 +134,7 @@ class VisionBot:
             'grip_nudge_ms': 300,  # same command again: one short squeeze
             'grip_open_ms': 2100, 'grip_close_ms': 2400,  # timed fallback without IMU (rnd/README.md)
             'still_max_ms': 1000,  # gripper waits at most this long for the wheels to stand still
+            'log_ms': 50,          # robot.log sample period (bench tool, command "trace")
         }
         self._md = None
         self._imu = None
@@ -454,6 +478,60 @@ class VisionBot:
     def _wheel_out(self, w, v, dt):
         # duty (%) for wheel w following its reference that moves at v (wheel deg/s)
         p = self.p
+        if not p['smooth']:
+            return self._wheel_out_v1(w, v, dt)
+        w.dead = p['dead_left'] if w is self.left else p['dead_right']
+        e = w.ref - w.pos
+        if abs(v) <= 0.5:
+            return self._wheel_out_v1(w, v, dt)
+        s = 1 if v > 0 else -1
+        x = e * s                       # lag behind the reference (deg), negative when ahead
+        av = abs(v)
+        if av < p['pulse_dps']:
+            # Low speed: regular short pulses (Q15, stick-slip 21/12). A period starts every pulse_ms; it gets a
+            # pulse when the wheel is behind its reference. The pulse strength adapts: +pulse_up when the last
+            # pulse did not move the wheel, -pulse_down when it moved the wheel more than two steps.
+            T = p['pulse_ms'] / 1000
+            step = av * T                 # deg the reference moves in one period
+            w.ph += dt
+            if w.ph >= T:
+                moved = (w.pos - w.ppos) * s
+                if w.fired:
+                    if moved < p['pulse_min']:
+                        w.miss += 1
+                        w.pulse = min(p['boost_max'], w.pulse + p['pulse_up'] * min(w.miss, 3))
+                    else:
+                        w.miss = 0
+                        if moved > 2 * step + p['pulse_min']:
+                            w.pulse = max(-p['pulse_floor'], w.pulse - p['pulse_down'])
+                w.ph = 0.0 if w.ph > 2 * T else w.ph - T
+                w.ppos = w.pos
+                w.fired = x > 0
+                # behind by more than a step (weak battery, speed near pulse_dps): longer pulses
+                w.pon = p['pulse_on_ms'] / 1000 * _clamp(x / max(step, 3.0), 1.0, p['pulse_stretch'])
+            if w.fired and w.ph < w.pon and x > -p['pulse_cut']:
+                u = s * (w.dead + w.pulse) + p['kp'] * e
+            else:
+                u = 0
+        else:
+            # Speed reference: feed forward + position error + friction. The friction part fades out over
+            # comp_ramp (%) once the wheel is ahead (no step 0 <-> dead), boost integrates the lag (no relay).
+            w.ph = 1.0
+            w.fired = False
+            w.boost = _clamp(w.boost + p['boost_ki'] * x * dt, 0.0, p['boost_max'])
+            ul = p['kv'] * v + p['kp'] * e
+            f = _clamp(1 + ul * s / p['comp_ramp'], 0.0, 1.0)
+            u = ul + s * f * (w.dead + w.boost)
+            if x < -p['push_back']:
+                u = p['kp'] * e - s * w.dead  # far ahead of the reference: push back
+            elif u * s < 0:
+                u = 0
+        w.out = int(_clamp(u, -100, 100))
+        return w.out
+
+    def _wheel_out_v1(self, w, v, dt):
+        # before 22/12 (smooth = 0): relay boost, duty steps 0 <-> dead + boost around the reference
+        p = self.p
         e = w.ref - w.pos
         lagging = (e > p['boost_lag'] and v >= 0) or (e < -p['boost_lag'] and v <= 0)
         if lagging:
@@ -498,7 +576,7 @@ class VisionBot:
         lg = self.log
         if lg is not None and len(lg) < 800:
             ms = time.ticks_diff(_ms(), t0)
-            if not lg or ms - lg[-1][0] >= 50:
+            if not lg or ms - lg[-1][0] >= self.p['log_ms']:
                 lg.append((ms, round(self.left.pos, 1), round(self.right.pos, 1), round(self._heading, 2),
                            self.left.out, self.right.out))
 

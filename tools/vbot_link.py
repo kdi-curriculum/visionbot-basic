@@ -138,6 +138,37 @@ class Link:
                 return parse_kq(s)
         return None
 
+    async def ask_trace(self, timeout=30.0):
+        """Send "trace", return the rows [(ms, l, r, h, dl, dr), ...] of the last run; None when the robot has no
+        trace command (old bench) or the reply did not come in full."""
+        while not self.replies.empty():
+            self.replies.get_nowait()
+        await self.send("trace")
+        rows = []
+        want = None
+        t = time.time()
+        while time.time() - t < timeout:
+            try:
+                s = await asyncio.wait_for(self.replies.get(), 0.5)
+            except asyncio.TimeoutError:
+                continue
+            if not s.startswith("KQ"):
+                continue
+            d = parse_kq(s)
+            if "unknown" in d:
+                return None
+            if d.get("trace") == "start":
+                want = int(d.get("rows", 0))
+                rows = []
+            elif "tr" in d and want is not None:
+                for item in str(d.get("d", "")).split(";"):
+                    v = item.split(",")
+                    if len(v) == 6:
+                        rows.append((int(v[0]), float(v[1]), float(v[2]), float(v[3]), int(v[4]), int(v[5])))
+            elif d.get("trace") == "end":
+                return rows if want is not None and len(rows) == want else None
+        return None
+
     async def wait_reply(self, key, timeout=30.0):
         t = time.time()
         while time.time() - t < timeout:
