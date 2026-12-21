@@ -1,0 +1,197 @@
+// Headless check of the VISION BOT blocks: loads Blockly (npm package) + languages + definition.js,
+// builds every toolbox block, generates Python from a sample program that uses every block, and writes
+// a runnable program for mpy-cross and the simulation (tests/sim_blocks.py).
+//
+//   npm i --prefix /dev/shm/vbot-node blockly@9            # once (OhStem uses the old Blockly.Python API)
+//   NODE_PATH=/dev/shm/vbot-node/node_modules node tests/blocks_test.js [out.py]
+//   VBOT_BLOCKLY=blockly12 ...                             # same check with another installed copy
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.dirname(__dirname);
+const OUT = process.argv[2] || '/dev/shm/vbot_blocks_program.py';
+const MOD = process.env.VBOT_BLOCKLY || 'blockly';
+
+let failed = 0;
+function check(cond, msg) {
+  if (cond) {
+    console.log('PASS ' + msg);
+  } else {
+    failed++;
+    console.log('FAIL ' + msg);
+  }
+}
+
+const Blockly = require(MOD);
+const py = require(MOD + '/python');
+global.Blockly = Blockly;
+Blockly.Python = py.pythonGenerator;
+const version = Blockly.VERSION || JSON.parse(fs.readFileSync(path.join(path.dirname(require.resolve(MOD)), 'package.json'), 'utf8')).version;
+console.log('Blockly ' + version);
+
+function load(rel) {
+  vm.runInThisContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), { filename: rel });
+}
+
+function textToDom(xml) {
+  return (Blockly.utils.xml && Blockly.utils.xml.textToDom) ? Blockly.utils.xml.textToDom(xml) : Blockly.Xml.textToDom(xml);
+}
+
+// ---------------------------------------------------------------- files
+
+check(execFileSync('python3', [path.join(ROOT, 'tools', 'build_icons.py'), '--check']).length === 0,
+  'definition.js icon table matches images/*.svg');
+const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+const missing = [].concat(config.libs, config.blocks, [config.toolbox, config.languages.vi, config.languages.en, config.poster])
+  .filter((f) => !fs.existsSync(path.join(ROOT, f)));
+check(missing.length === 0, 'config.json: every listed file exists ' + (missing.length ? missing.join(', ') : ''));
+
+const msgKeys = (rel) => {
+  const keys = new Set();
+  const re = /Blockly\.Msg\.(VBOT_[A-Z_0-9]+)\s*=/g;
+  let m;
+  const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  while ((m = re.exec(src))) keys.add(m[1]);
+  return keys;
+};
+const vi = msgKeys('languages/vi.js');
+const en = msgKeys('languages/en.js');
+const used = new Set((fs.readFileSync(path.join(ROOT, 'definition.js'), 'utf8').match(/"VBOT_[A-Z_0-9]+"/g) || [])
+  .map((s) => s.slice(1, -1)));
+const notVi = [...used].filter((k) => !vi.has(k));
+const notEn = [...used].filter((k) => !en.has(k));
+check(notVi.length === 0 && notEn.length === 0, 'every text key used by definition.js is in vi.js and en.js ' +
+  notVi.concat(notEn).join(', '));
+check([...vi].every((k) => en.has(k)) && [...en].every((k) => vi.has(k)), 'vi.js and en.js have the same keys');
+
+load('languages/vi.js');
+load('definition.js');
+
+// ---------------------------------------------------------------- toolbox
+
+const toolbox = fs.readFileSync(path.join(ROOT, 'toolbox.xml'), 'utf8');
+const types = [...toolbox.matchAll(/<block type="([a-z_0-9]+)"/g)].map((m) => m[1]);
+const defined = Object.keys(Blockly.Blocks).filter((t) => t.startsWith('vbot_'));
+check(types.length === 18 && new Set(types).size === 18, 'toolbox has 18 different blocks (' + types.length + ')');
+check(defined.every((t) => types.includes(t)) && types.every((t) => defined.includes(t)),
+  'toolbox lists exactly the defined vbot_ blocks');
+const labels = [...toolbox.matchAll(/<label text="([^"]+)"/g)].map((m) => m[1]);
+check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu']),
+  'toolbox labels: ' + labels.join(', '));
+check(types[0] === 'vbot_setup', 'setup block is first');
+
+const ws0 = new Blockly.Workspace();
+let built = 0;
+const problems = [];
+for (const m of toolbox.matchAll(/<block type="([a-z_0-9]+)">?[\s\S]*?<\/block>/g)) {
+  try {
+    const dom = textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + m[0] + '</xml>');
+    Blockly.Xml.domToWorkspace(dom, ws0);
+    built++;
+  } catch (e) {
+    problems.push(m[1] + ': ' + e.message);
+  }
+}
+check(built === 18 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
+const tips = [];
+for (const b of ws0.getTopBlocks(false)) {
+  if (!b.type.startsWith('vbot_')) continue;
+  const tip = typeof b.tooltip === 'function' ? b.tooltip() : b.tooltip;
+  if (!tip || tip.startsWith('VBOT_') || tip.includes('\n')) tips.push(b.type);
+  const icon = b.inputList[0].fieldRow[0];
+  if (!icon || !(icon instanceof Blockly.FieldImage)) tips.push(b.type + ' (no icon first)');
+}
+check(tips.length === 0, 'every block starts with an icon and has a one-line tooltip ' + tips.join(', '));
+
+// ---------------------------------------------------------------- sample program
+
+const num = (name, v) => `<value name="${name}"><shadow type="math_number"><field name="NUM">${v}</field></shadow></value>`;
+const print = (inner, next) => `<block type="text_print"><value name="TEXT">${inner}</value>${next ? '<next>' + next + '</next>' : ''}</block>`;
+const text = (s) => `<block type="text"><field name="TEXT">${s}</field></block>`;
+const chain = (blocks) => blocks.reduceRight((acc, b) => b.replace('%NEXT%', acc ? '<next>' + acc + '</next>' : ''), '');
+const ifThen = (cond, body) => `<block type="controls_if"><value name="IF0">${cond}</value><statement name="DO0">${body}</statement>%NEXT%</block>`;
+const st = (type, inner) => `<block type="${type}">${inner || ''}%NEXT%</block>`;
+const printSt = (inner) => `<block type="text_print"><value name="TEXT">${inner}</value>%NEXT%</block>`;
+
+const program = chain([
+  st('vbot_setup', '<field name="LEFT">E1</field><field name="RIGHT">E2</field>'),
+  st('vbot_reset'),
+  st('vbot_move_distance', '<field name="DIR">forward</field>' + num('CM', 30) + num('SPEED', 50)),
+  st('vbot_turn_angle', '<field name="DIR">right</field>' + num('DEG', 90) + num('SPEED', 50)),
+  st('vbot_move_time', '<field name="DIR">left</field>' + num('SPEED', 50) + num('SECONDS', 1)),
+  st('vbot_move', '<field name="DIR">forward</field>' + num('SPEED', 40)),
+  st('vbot_set_wheels', num('LEFT', 30) + num('RIGHT', -30)),
+  st('vbot_stop'),
+  printSt('<block type="vbot_distance"></block>'),
+  printSt('<block type="vbot_angle"></block>'),
+  st('vbot_gripper', '<field name="ACTION">open</field>'),
+  st('vbot_gripper', '<field name="ACTION">close</field>'),
+  `<block type="variables_set"><field name="VAR">learned</field><value name="VALUE"><block type="vbot_color_read"></block></value>%NEXT%</block>`,
+  printSt('<block type="variables_get"><field name="VAR">learned</field></block>'),
+  ifThen('<block type="vbot_color_is"><value name="COLOR"><block type="variables_get"><field name="VAR">learned</field></block></value></block>',
+    print(text('same colour'))),
+  ifThen('<block type="vbot_color_is_builtin"><field name="COLOR">red</field></block>', print(text('red'))),
+  ifThen('<block type="logic_operation"><field name="OP">AND</field><value name="A"><block type="vbot_line_detect">' +
+    '<field name="S1">0</field><field name="S2">1</field><field name="S3">1</field><field name="S4">0</field><field name="S5">0</field>' +
+    '</block></value><value name="B"><block type="vbot_sonar_compare"><field name="OP">&lt;</field>' + num('CM', 30) +
+    '</block></value></block>', print(text('line and obstacle'))),
+  printSt('<block type="vbot_line_read"><field name="EYE">3</field></block>'),
+  printSt('<block type="vbot_sonar_read"></block>'),
+  st('vbot_move', '<field name="DIR">backward</field>' + num('SPEED', 30)),
+  `<block type="controls_whileUntil"><field name="MODE">UNTIL</field><value name="BOOL"><block type="vbot_sonar_compare">` +
+    '<field name="OP">&gt;</field>' + num('CM', 40) + '</block></value>%NEXT%</block>',
+  st('vbot_stop'),
+  printSt('<block type="vbot_distance"></block>'),
+]);
+
+const ws = new Blockly.Workspace();
+Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + program + '</xml>'), ws);
+const usedTypes = new Set(ws.getAllBlocks(false).map((b) => b.type).filter((t) => t.startsWith('vbot_')));
+check(usedTypes.size === 18, 'sample program uses all 18 blocks (' + usedTypes.size + ')');
+const code = Blockly.Python.workspaceToCode(ws);
+const expect = [
+  'from vbot import *', 'await robot.setup(E1, E2)', 'robot.reset_distance_angle()',
+  "await robot.move_distance('forward', 30, 50)", "await robot.turn_angle('right', 90, 50)",
+  "await robot.move_time('left', 1, 50)", "await robot.move('forward', 40)", 'await robot.set_wheels(30, -30)',
+  'await robot.stop()', 'print(robot.distance())', 'print(robot.angle())', "await robot.gripper('open')",
+  "await robot.gripper('close')", 'learned = robot.color()', 'if robot.is_color(learned):', "if robot.is_color('red'):",
+  'if robot.line_match(0, 1, 1, 0, 0) and robot.sonar_cm() < 30:', 'print(robot.line_read(3))', 'print(robot.sonar_cm())',
+];
+const absent = expect.filter((e) => !code.includes(e));
+check(absent.length === 0, 'generated Python has the expected calls ' + absent.join(' | '));
+const imports = code.split('\n').filter((l) => l === 'from vbot import *').length;
+check(imports === 1, 'one import line');
+
+// runnable file: imports at module level, the rest in an async main() run by the OhStem loop
+const top = [];
+const body = [];
+for (const line of code.split('\n')) {
+  if (/^(from|import) /.test(line)) top.push(line);
+  else if (/^[A-Za-z_][A-Za-z_0-9]* = None$/.test(line)) top.push(line);
+  else body.push(line);
+}
+const globals = top.filter((l) => / = None$/.test(l)).map((l) => l.split(' ')[0]);
+const out = ['# Generated by tests/blocks_test.js (Blockly ' + version + ') from a sample program using every VISION BOT block.']
+  .concat(top, ['', '', 'async def main():'], globals.length ? ['  global ' + globals.join(', ')] : [],
+    body.filter((l) => l.trim()).map((l) => '  ' + l),
+    ['', '', 'try:', '  from yolo_uno import run_loop', 'except ImportError:', '  import asyncio', '  run_loop = asyncio.run',
+      'run_loop(main())', '']);
+fs.writeFileSync(OUT, out.join('\n'));
+console.log('wrote ' + OUT);
+const mpy = path.join(ROOT, '.venv', 'bin', 'mpy-cross');
+if (fs.existsSync(mpy)) {
+  try {
+    execFileSync(mpy, ['-o', OUT.replace(/\.py$/, '.mpy'), OUT]);
+    check(true, 'mpy-cross compiles the generated program');
+  } catch (e) {
+    check(false, 'mpy-cross compiles the generated program: ' + e.stderr);
+  }
+} else {
+  console.log('skip mpy-cross (no .venv/bin/mpy-cross)');
+}
+console.log('---- generated Python ----\n' + code);
+console.log(failed + ' failed');
+process.exit(failed ? 1 : 0);

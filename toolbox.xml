@@ -1,0 +1,48 @@
+<xml xmlns="https://developers.google.com/blockly/xml" id="toolbox" style="display: none">
+  <category name="VISION BOT" colour="#0f7b6c" icon="robot">
+    <block type="vbot_setup"></block>
+    <sep gap="30"></sep>
+    <label text="Di chuyển" web-class="blockLabelStyle"></label>
+    <block type="vbot_move_distance">
+      <value name="CM"><shadow type="math_number"><field name="NUM">30</field></shadow></value>
+      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    </block>
+    <block type="vbot_turn_angle">
+      <value name="DEG"><shadow type="math_number"><field name="NUM">90</field></shadow></value>
+      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    </block>
+    <block type="vbot_move_time">
+      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+      <value name="SECONDS"><shadow type="math_number"><field name="NUM">2</field></shadow></value>
+    </block>
+    <block type="vbot_move">
+      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    </block>
+    <block type="vbot_set_wheels">
+      <value name="LEFT"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+      <value name="RIGHT"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    </block>
+    <block type="vbot_stop"></block>
+    <block type="vbot_distance"></block>
+    <block type="vbot_angle"></block>
+    <block type="vbot_reset"></block>
+    <sep gap="30"></sep>
+    <label text="Càng kẹp" web-class="blockLabelStyle"></label>
+    <block type="vbot_gripper"></block>
+    <sep gap="30"></sep>
+    <label text="Line 5 mắt" web-class="blockLabelStyle"></label>
+    <block type="vbot_line_detect"></block>
+    <block type="vbot_line_read"></block>
+    <sep gap="30"></sep>
+    <label text="Siêu âm" web-class="blockLabelStyle"></label>
+    <block type="vbot_sonar_read"></block>
+    <block type="vbot_sonar_compare">
+      <value name="CM"><shadow type="math_number"><field name="NUM">30</field></shadow></value>
+    </block>
+    <sep gap="30"></sep>
+    <label text="Màu" web-class="blockLabelStyle"></label>
+    <block type="vbot_color_read"></block>
+    <block type="vbot_color_is"></block>
+    <block type="vbot_color_is_builtin"></block>
+  </category>
+</xml>
