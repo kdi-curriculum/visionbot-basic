@@ -1,6 +1,6 @@
 {
     "name": "VISION BOT",
-    "description": "Vision Bot M2.1 (KDI): đi và quay chính xác bằng encoder và cảm biến góc, càng kẹp tự dừng, line 5 mắt, siêu âm, cảm biến màu",
+    "description": "Thư viện dành cho robot Vision Bot học phần M2.1",
     "libs": [
         "vbot.py",
         "vbot_sensors.py",
