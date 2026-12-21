@@ -13,6 +13,7 @@ CLI:
   python tools/vbot_link.py scan
   python tools/vbot_link.py load            # bundle vbot + bench into RAM, then listen
   python tools/vbot_link.py cmd "fwd 30 50" "turn right 90 50"
+  python tools/vbot_link.py cmd "time forward 5 1" "trace"   # trace: last run -> results/trace_<time>_cli<n>.csv
 Needs: pip install bleak
 """
 import asyncio
@@ -194,6 +195,26 @@ def parse_kq(s):
     return d
 
 
+_N_TRACE = [0]
+
+
+def save_trace(rows, path=None):
+    """Write the rows of Link.ask_trace() to a CSV (default results/trace_<time>_cli<n>.csv), return the path."""
+    if rows is None:
+        _say("   không lấy được trace (bench trên robot chưa có lệnh trace?)")
+        return None
+    if path is None:
+        os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
+        _N_TRACE[0] += 1
+        path = os.path.join(ROOT, "results", "trace_%s_cli%02d.csv" % (time.strftime("%Y%m%d_%H%M%S"), _N_TRACE[0]))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("ms,left_deg,right_deg,heading_deg,duty_left,duty_right\n")
+        for r in rows:
+            f.write("%d,%.1f,%.1f,%.2f,%d,%d\n" % r)
+    _say("   trace: %d dòng -> %s" % (len(rows), path))
+    return path
+
+
 async def connect(name_prefix="ohstem", address=None):
     from bleak import BleakClient
     devs = await find_robot(name_prefix, address)
@@ -241,7 +262,10 @@ async def _cli(argv):
             await link.wait_reply("bench", 30)
         for c in a.commands:
             _say(">> " + c)
-            await link.ask(c, 120)
+            if c == "trace":
+                save_trace(await link.ask_trace(30))
+            else:
+                await link.ask(c, 120)
         await asyncio.sleep(a.listen)
     finally:
         await client.disconnect()

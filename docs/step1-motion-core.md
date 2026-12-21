@@ -239,7 +239,7 @@ Thử không cần webcam, robot: `nice -n 10 uv run -q --with opencv-python-hea
 
 ### Lấy log từng lượt (lệnh bench `trace`, 22/12)
 
-Sau một lệnh `fwd`, `back`, `turn`, `time`, lệnh `trace` gửi về log của lượt đó: mỗi `log_ms` (50 ms) một dòng `ms, góc bánh trái, phải, hướng, duty trái, phải`, tối đa 800 dòng, nhiều gói `KQ tr=...` mỗi gói tối đa 180 kí tự, cách nhau 40 ms, kết thúc bằng `KQ trace=end`. `tools/run_tests.py` tự lấy trace sau mỗi lượt chạy bánh và lưu `results/trace_<giờ>_<lượt>.csv` (cột `ms,left_deg,right_deg,heading_deg,duty_left,duty_right`); cột `trace_file` của CSV chính ghi tên file. Robot chạy bench cũ (chưa có `trace`) thì script báo một lần rồi bỏ trace. Muốn mẫu dày hơn: `set log_ms 10` (800 dòng thành 8 giây).
+Sau một lệnh `fwd`, `back`, `turn`, `time`, lệnh `trace` gửi về log của lượt đó: mỗi `log_ms` (50 ms) một dòng `ms, góc bánh trái, phải, hướng, duty trái, phải`, tối đa 800 dòng, nhiều gói `KQ tr=...` mỗi gói tối đa 180 kí tự, cách nhau 40 ms, kết thúc bằng `KQ trace=end`. `tools/run_tests.py` tự lấy trace sau mỗi lượt chạy bánh và lưu `results/trace_<giờ>_<lượt>.csv` (cột `ms,left_deg,right_deg,heading_deg,duty_left,duty_right`); cột `trace_file` của CSV chính ghi tên file. Robot chạy bench cũ (chưa có `trace`) thì script báo một lần rồi bỏ trace. Muốn mẫu dày hơn: `set log_ms 10` (800 dòng thành 8 giây). Với `vbot_link.py cmd`, lệnh `trace` lưu `results/trace_<giờ>_cli<n>.csv`.
 
 ```bash
 python tools/vbot_link.py cmd "set smooth 0" "time forward 5 1" "trace"   # bộ điều khiển cũ
