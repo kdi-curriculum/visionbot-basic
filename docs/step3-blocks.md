@@ -1,0 +1,119 @@
+# Bước 3: khối Blockly cho app.ohstem.vn
+
+Extension OhStem của thư viện `visionbot-basic`: một nhóm khối VISION BOT gồm 18 khối, sinh Python gọi `vbot.py` (bước 1 và 2). Thiết kế theo `docs/decisions.md`: Q4, Q5 (khởi tạo), Q6, Q7 (di chuyển, khối đọc số), Q8 đến Q12 (càng, line, siêu âm, màu), Q13 (toolbox), Q14 (chờ và dừng), Q15 (thang tốc độ).
+
+**Trạng thái (21/12/2026): chưa cài vào app, chưa chạy trên robot.** Đã kiểm bằng Blockly chạy trên Node (bản 9 và 12), `mpy-cross` 1.26 và mô phỏng CPython.
+
+## File
+
+| File | Nội dung |
+|---|---|
+| [`config.json`](../config.json) | Khai báo extension: tên "VISION BOT", file Python (`vbot.py`, `vbot_sensors.py`, `vbot_mdv2.py`, `vbot_imu.py`), khối, toolbox, ngôn ngữ, poster |
+| [`definition.js`](../definition.js) | 18 khối và bộ sinh Python; bảng icon nhúng sẵn |
+| [`toolbox.xml`](../toolbox.xml) | Nhóm VISION BOT, 5 nhãn mục, giá trị mẫu |
+| [`languages/vi.js`](../languages/vi.js), [`languages/en.js`](../languages/en.js) | Câu khối và tooltip |
+| [`images/`](../images) | Icon SVG: `robot`, `gripper`, `line`, `wave`, `drop`, `line_on`, `line_off` |
+| [`poster.png`](../poster.png), [`brand/`](../brand) | Ảnh trong danh sách extension và logo (`logo.svg`, `logo-128.png`, nguồn `poster.svg`; kiểu blueprint, Antigravity Gemini Neon vẽ theo bản Onshape "visonbot Mẫu 1" càng mới; cách xuất lại PNG ở `brand/README.md`) |
+| [`tools/build_icons.py`](../tools/build_icons.py) | Chép `images/*.svg` vào bảng icon của `definition.js` |
+| [`tests/blocks_test.js`](../tests/blocks_test.js) | Kiểm khối bằng gói npm `blockly`, sinh Python từ chương trình mẫu dùng đủ 18 khối |
+| [`tests/sim_blocks.py`](../tests/sim_blocks.py) | Chạy Python sinh ra trên mô phỏng |
+
+## Khối
+
+Nhóm **VISION BOT** màu `#0f7b6c`. Mọi khối có icon ở đầu câu và tooltip một dòng.
+
+| Mục | Khối (tiếng Việt) | Giá trị mẫu | Python sinh ra |
+|---|---|---|---|
+| | [robot] khởi tạo Vision Bot bánh trái [E1] bánh phải [E2] | | `await robot.setup(E1, E2)` |
+| Di chuyển | [robot] di chuyển [tới/lùi] (30) cm tốc độ (50) | 30, 50 | `await robot.move_distance('forward', 30, 50)` |
+| | [robot] quay [trái/phải] (90) độ tốc độ (50) | 90, 50 | `await robot.turn_angle('right', 90, 50)` |
+| | [robot] di chuyển [tới/lùi/quay trái/quay phải] tốc độ (50) trong (2) giây | 50, 2 | `await robot.move_time('left', 2, 50)` |
+| | [robot] di chuyển [tới/lùi/quay trái/quay phải] tốc độ (50) | 50 | `await robot.move('forward', 50)` |
+| | [robot] bánh trái (50) bánh phải (50) | 50, 50 | `await robot.set_wheels(50, 50)` |
+| | [robot] dừng | | `await robot.stop()` |
+| | [robot] quãng đường đã đi (cm) | | `robot.distance()` |
+| | [robot] góc quay của robot (độ) | | `robot.angle()` |
+| | [robot] đặt lại quãng đường và góc về 0 | | `robot.reset_distance_angle()` |
+| Càng kẹp | [càng] [mở/đóng] càng | | `await robot.gripper('open')` |
+| Line 5 mắt | [mắt] cảm biến line phát hiện S1 [●/○] … S5 [●/○] | | `robot.line_match(0, 1, 1, 0, 0)` |
+| | [mắt] cảm biến line đọc giá trị [S1…S5] | | `robot.line_read(3)` |
+| Siêu âm | [sóng] đọc cảm biến khoảng cách (cm) | | `robot.sonar_cm()` |
+| | [sóng] cảm biến khoảng cách [< / >] (30) cm | 30 | `robot.sonar_cm() < 30` |
+| Màu | [giọt màu] cảm biến màu | | `robot.color()` |
+| | [giọt màu] đang thấy màu ( ) | | `robot.is_color(mau)` |
+| | [giọt màu] đang thấy màu [đỏ/xanh lá/xanh dương] | | `robot.is_color('red')` |
+
+Khối có điểm kết thúc và khối chạy mãi sinh `await`, nên chạy được trong các khối sự kiện của OhStem (Q14). Mọi khối thêm một dòng `from vbot import *` ở đầu chương trình.
+
+## Câu kĩ thuật tự chốt
+
+| Câu | Chốt | Lí do |
+|---|---|---|
+| Tên khối, tên chữ | Tiền tố `vbot_`, khoá chữ `VBOT_*` | Không trùng `visionbot_*` và `ROBOTICS_*` của Thuận, `rover_*`, nên cài chung được |
+| Icon | SVG riêng trong `images/`, nhúng vào `definition.js` dạng data URI | Rover lấy icon từ S3 của OhStem; extension này chưa có chỗ lưu ảnh, link GitHub thì chỉ đúng sau khi merge vào `main`. Data URI hiện được ở mọi nhánh |
+| Hướng trong danh sách thả xuống | Chữ (tới, lùi, quay trái, quay phải), không dùng ảnh mũi tên | Q6 ghi các hướng bằng chữ; Q13 chỉ yêu cầu icon ở đầu câu |
+| Giá trị mẫu chưa ghi trong Q13 | 2 giây; bánh trái 50, bánh phải 50; siêu âm 30 cm | Q6 ghi "[2] giây"; Rover dùng 50/50; 30 cm theo giá trị mẫu cm của Q13 |
+| Ô trống | Tốc độ trống thì 50, cm, độ, giây trống thì 0 (lệnh trả về ngay), ô màu trống thì `None` (sai) | Không sinh mã lỗi cú pháp |
+| API Blockly | Viết theo API cũ (`Blockly.Python[type]`, `ORDER_*`) như Rover và Thuận, đăng kí thêm vào `forBlock` nếu có | App OhStem dùng API cũ; Blockly 10 trở lên chỉ đọc `forBlock`. Kiểm cả Blockly 9.3 và 12.5: Python sinh ra giống hệt |
+| Vòng "lặp lại khi / cho đến khi" | Ghi đè bộ sinh của `controls_whileUntil`: thêm `await asyncio.sleep_ms(25)` cuối thân vòng | Xem mục dưới |
+
+### Vòng lặp lại phải nhường quyền
+
+Cả chương trình chạy trên một vòng `asyncio`. Vòng "lặp lại cho đến khi cảm biến khoảng cách < 20 cm" thân rỗng (hay chỉ đọc cảm biến) không có `await`, nên task điều khiển bánh của khối "di chuyển … tốc độ" không được chạy: bánh giữ mức điện cuối cùng, không còn bám tốc độ, khối "dừng" trong sự kiện nút BOOT cũng không chạy được. Thuận gặp đúng lỗi này và ghi đè khối đó ở cuối `visionbot_espcam/definition.js`; extension này làm giống vậy (25 ms, như Thuận). Cài cả hai extension thì bản nạp sau thắng, hai bản cùng thêm nhường quyền nên kết quả như nhau. Ghi đè này đổi Python sinh ra của một khối lõi, nhưng không đổi tên khối, số khối hay ô nhập. Các vòng "lặp lại N lần", "đếm từ … tới" không được ghi đè: thân chỉ đọc cảm biến thì vẫn chặn task bánh trong lúc chạy, nhưng vòng tự kết thúc.
+
+## Lệch so với `docs/decisions.md`
+
+- **Q13, giá trị mẫu:** thêm giá trị mẫu cho các ô Q13 không nói (2 giây, 50/50, 30 cm), xem bảng.
+- **Ngoài Q4–Q15:** ghi đè vòng "lặp lại khi / cho đến khi" (mục trên).
+- **Câu khối chưa theo "động từ trước":** "bánh trái _ bánh phải _", "quãng đường đã đi (cm)", "góc quay của robot (độ)", "cảm biến màu", "cảm biến line phát hiện …", "cảm biến khoảng cách < N cm", "đang thấy màu …". Đây là nguyên văn Q6, Q7, Q10, Q11, Q12 (khối trả về giá trị thì không cần động từ); không đổi vì đổi chữ trên khối là đổi thứ HS thấy, phải hỏi trước. Nếu muốn "quay bánh trái _ bánh phải _" thì chỉ sửa `VBOT_SET_WHEELS` trong `vi.js`.
+- Số khối 18, tên và ô nhập đúng như Q4–Q12.
+
+## Kiểm khi chưa có robot (21/12/2026)
+
+```bash
+npm i --prefix /dev/shm/vbot-node blockly@9
+for f in definition.js languages/vi.js languages/en.js tests/blocks_test.js; do node --check $f; done
+NODE_PATH=/dev/shm/vbot-node/node_modules nice -n 10 node tests/blocks_test.js      # ghi /dev/shm/vbot_blocks_program.py
+nice -n 10 python3 tests/sim_blocks.py
+```
+
+- **`node --check`:** 4 file JS đạt.
+- **`tests/blocks_test.js`** (Blockly 9.3.3 và 12.5.1, 14 mục đều đạt): bảng icon khớp `images/`; mọi file trong `config.json` có thật; mọi khoá chữ có ở cả `vi.js` và `en.js`; toolbox đúng 18 khối, đúng 5 nhãn theo thứ tự, khối khởi tạo trên cùng; mỗi khối trong toolbox (kèm giá trị mẫu) dựng được; mỗi khối có icon đầu câu và tooltip một dòng; chương trình mẫu dùng đủ 18 khối và một vòng "lặp lại cho đến khi" sinh đúng các dòng Python mong đợi, một dòng import; `mpy-cross` 1.26.1 dịch được chương trình sinh ra (gói trong `async def main()` vì OhStem chạy chương trình trong vòng `asyncio`).
+- **`tests/sim_blocks.py`:** chạy chương trình sinh ra trên mô phỏng bước 1 và 2: khởi tạo, đi 30 cm (in 30,1), quay, chạy, dừng, mở rồi đóng càng, học màu đỏ rồi so (đúng), màu có sẵn đỏ (đúng), line S2 S3 và vật dưới 30 cm (đúng), lùi tới khi vật cách hơn 40 cm thì dừng (dừng ở 9,4 cm, vật ở 50 cm tính từ chỗ xuất phát). Chạy hết, động cơ tắt, đèn trắng bật.
+- **Bước 1 và 2 vẫn đạt:** `tests/sim_motion.py` 22/22, `tests/sim_sensors.py` 22/22, `tests/sim_bench.py`.
+
+**Thử trong app.ohstem.vn (21/12/2026, trình duyệt, không nối robot):**
+
+- App không nhận link nhánh (`.../tree/feat/blocks`): app chỉ đọc `raw.githubusercontent.com/.../main/config.json`, rồi thử GitHub API cũng ở nhánh mặc định, nên báo "Không thể tìm thấy mục mở rộng".
+- Cài bằng nút **Tải lên file zip** thì được: zip gồm các file của extension ở gốc (`git archive --format=zip -o visionbot-basic.zip HEAD config.json definition.js toolbox.xml languages poster.png vbot.py vbot_sensors.py vbot_mdv2.py vbot_imu.py`). App hỏi "Tải thư viện ... (thiết bị cần được kết nối)", tức app chép các file trong `libs` lên robot khi có robot nối.
+- Nhóm VISION BOT hiện đủ 18 khối, 5 nhãn mục, icon data URI hiện ở đầu mỗi khối, giá trị mẫu 50, 30, 90, 2 đúng. App dùng Blockly 8.0.1.
+- Dựng chương trình dưới "khi Yolo UNO khởi động" rồi lấy Python app sinh ra: lưu ở [`tests/ohstem_program.py`](../tests/ohstem_program.py). Khung thật của app là `async def setup()` + `async def main()` + `run_loop(main())`, có `from yolo_uno import *`. `mpy-cross` dịch được; `python3 tests/sim_blocks.py --ohstem` chạy được trên mô phỏng (đi 30 cm, quay, đóng càng, đi tới khi siêu âm dưới 20 cm thì dừng ở 41,6 cm, học màu rồi so).
+- Vòng "lặp lại cho đến khi" trong app sinh `await asleep_ms(25)`: bản ghi đè nạp sau cùng thắng, ở đây là của Thuận vì cài cả hai extension; kết quả tương đương.
+- **Còn lỗi nhỏ:** ô nhóm VISION BOT trong danh sách nhóm không có icon robot (khối vẫn có icon). Thêm `id="vbot"` vào `<category>` chưa sửa được. Có thể do app chỉ gắn icon cho extension cài từ GitHub, hay do trùng tên với nhóm VISION BOT của Thuận; kiểm lại sau khi merge vào `main` và cài bằng link.
+- Cài chung với extension của Thuận thì danh sách có hai nhóm cùng tên VISION BOT (của Thuận màu xanh đậm `#143894`, của thư viện này màu xanh mòng két), dễ nhầm. Đổi tên nhóm là đổi thứ HS thấy, chờ Thắng chốt.
+
+## Thử trên robot
+
+### Cài extension khi chưa merge
+
+App tìm extension theo link repo; link dẫn tới nhánh `main`, còn khối đang ở nhánh `feat/blocks`. Thử theo thứ tự:
+
+1. Cách đã thử được: MỞ RỘNG → **Tải lên file zip**, chọn zip tạo bằng lệnh `git archive` ở mục Kiểm (zip mới nhất: `/dev/shm/visionbot-basic.zip` trên máy chủ). Link nhánh (`.../tree/feat/blocks`) app không nhận.
+2. Hoặc tạm đổi nhánh mặc định của repo sang `feat/blocks`, thử xong thì đổi lại:
+   ```bash
+   gh repo edit kdi-curriculum/visionbot-basic --default-branch feat/blocks   # thử
+   gh repo edit kdi-curriculum/visionbot-basic --default-branch main          # xong thì trả lại
+   ```
+   App có thể lưu bản cũ: xoá extension trong app rồi thêm lại.
+
+### Việc cần làm
+
+1. Cài extension, kiểm nhóm khối: 18 khối, 5 nhãn mục, icon hiện ở đầu mỗi khối (nếu icon vỡ: ghi lại, cách sửa là đưa icon lên link ảnh cố định), tooltip khi rê chuột, giá trị mẫu 50, 30, 90, 2.
+2. Chương trình 1, di chuyển: khởi tạo; đi tới 30 cm; quay phải 90 độ; in góc quay; đi lùi 30 cm. Đo bằng thước như bước 1.
+3. Chương trình 2, dừng: "di chuyển tới tốc độ 50", rồi "lặp lại cho đến khi cảm biến khoảng cách < 20 cm" (thân rỗng), rồi "dừng". Robot phải dừng trước vật khoảng 20 cm. Thêm sự kiện "khi nhấn nút BOOT: dừng" và bấm BOOT khi robot đang đi 100 cm: robot phải dừng ngay.
+4. Chương trình 3, càng: mở càng, đóng càng, đóng càng lần nữa; mở càng khi robot đang "di chuyển tới tốc độ 30" (robot phải dừng rồi mới mở).
+5. Chương trình 4, line và màu: lặp lại mãi, in "cảm biến line đọc giá trị S3", "cảm biến line phát hiện ○●●○○"; học màu ("đặt biến màu đỏ thành cảm biến màu" khi đặt trên giấy đỏ) rồi in "đang thấy màu (biến)" và "đang thấy màu đỏ" khi đưa qua các màu.
+6. Xem dòng in `VisionBot: ...` trong cửa sổ terminal của app (nhắc khởi tạo, thiếu cảm biến, dừng vì bị chặn).
+7. Bấm nút dừng chương trình của app khi robot đang chạy: bánh và càng phải tắt (`stop_all()`).
+
+Ghi lại chỗ nào lệch (khối, chữ, icon, hành vi) để sửa trước khi merge.

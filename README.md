@@ -4,8 +4,20 @@ Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng
 
 Thiết kế đã chốt: `docs/decisions.md`.
 
-Đang làm, chưa dùng được.
+Đang làm, chưa chạy trên robot.
 
-- Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng, chưa chạy trên robot. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
-- Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng, chưa chạy trên robot. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
-- Bước 3 (khối Blockly): chưa làm.
+- Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
+- Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
+- Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã viết, đã kiểm sinh mã bằng Blockly chạy trên Node và chạy mã sinh ra trên mô phỏng. Xem `docs/step3-blocks.md`.
+
+## Cài vào app.ohstem.vn
+
+1. Mở [app.ohstem.vn](https://app.ohstem.vn), chọn thiết bị Yolo UNO (ORC Control Hub), nối robot qua Bluetooth hay USB.
+2. Bấm **MỞ RỘNG** (trong danh sách nhóm khối).
+3. Dán link repo vào ô tìm: `https://github.com/kdi-curriculum/visionbot-basic`, chọn extension **VISION BOT** hiện ra.
+4. Nhóm **VISION BOT** (màu xanh mòng két) hiện trong danh sách khối. Kéo khối "khởi tạo Vision Bot bánh trái E1 bánh phải E2" lên đầu chương trình.
+5. Khi nạp chương trình, app chép các file Python trong mục `libs` của `config.json` (`vbot.py`, `vbot_sensors.py`, `vbot_mdv2.py`, `vbot_imu.py`) vào robot, như với extension Rover.
+
+App chỉ đọc nhánh mặc định (`main`), không nhận link nhánh khác (đã thử 21/12). Muốn thử một nhánh chưa merge thì đóng gói zip rồi dùng nút **Tải lên file zip** trong MỞ RỘNG, cách làm ở `docs/step3-blocks.md`, mục "Thử trên robot".
+
+Cài chung với extension VISION BOT của Thuận (`rnd-kdi/visionbot_espcam`) được: tên file Python, tên khối và đối tượng (`robot`) khác nhau. Hai nhóm khối cùng tên VISION BOT; nhóm của thư viện này có màu xanh mòng két và khối "khởi tạo Vision Bot" ở trên cùng. Không dùng khối của hai extension trong cùng một chương trình vì cả hai cùng điều khiển hai bánh.

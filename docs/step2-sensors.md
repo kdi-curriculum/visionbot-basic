@@ -11,8 +11,8 @@ Càng kẹp M4, cảm biến line 5 mắt, siêu âm và cảm biến màu cho t
 | [`vbot.py`](../vbot.py) | Thêm `robot.gripper()`, các hàm đọc cảm biến, `robot.stop_now()` và hàm `stop_all()` cho nút dừng của app |
 | [`vbot_sensors.py`](../vbot_sensors.py) | Mới: lớp `Line5`, `Sonar`, `ColorSensor`, đọc ghi `vbot_config.json` |
 | [`tests/fake_machine.py`](../tests/fake_machine.py) | Mới: giả module `machine`, `setting` (I2C line và màu, chân siêu âm, `time_pulse_us`) |
-| [`tests/sim_sensors.py`](../tests/sim_sensors.py) | Mới: mô phỏng bước 2 (20 bài) |
-| [`tests/sim_motion.py`](../tests/sim_motion.py) | Thêm mô hình càng (trục vít có độ rơ, mức rung đo 13/10) và gia tốc kế; 19 bài bước 1 vẫn đạt |
+| [`tests/sim_sensors.py`](../tests/sim_sensors.py) | Mới: mô phỏng bước 2 (22 bài) |
+| [`tests/sim_motion.py`](../tests/sim_motion.py) | Thêm mô hình càng (trục vít có độ rơ, mức rung đo 13/10) và gia tốc kế; các bài bước 1 vẫn đạt |
 | [`tools/robot_bench.py`](../tools/robot_bench.py), [`tools/run_tests.py`](../tools/run_tests.py), [`tools/vbot_link.py`](../tools/vbot_link.py) | Thêm lệnh và phần đo bước 2 (`--step 2`); bản gộp nạp RAM có thêm `vbot_sensors.py` |
 
 ## API
@@ -52,6 +52,7 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 4. Bỏ qua 600 ms đầu, rồi đọc gia tốc kế liên tục (nhường task khác sau mỗi lần đọc), mỗi cửa sổ 100 ms tính độ lệch chuẩn của độ lớn gia tốc. Hai cửa sổ liên tiếp dưới 0,009 g thì tắt M4. Tối đa 3,5 giây thì tắt và in `VisionBot: càng chạy hết 3.5 giây mà chưa thấy bị ghì`.
 5. Nhớ trạng thái (`robot.grip_state`). Gọi lại đúng trạng thái đang có thì chỉ chạy 300 ms theo chiều đó. Lệnh bị cắt thì trạng thái thành "chưa biết", lần sau chạy đủ.
 6. `robot.stop()`, lệnh di chuyển mới, hay nút dừng của app (`stop_all()`) cắt lệnh càng: M4 tắt ngay ở vòng đọc kế tiếp, lệnh trả `False`.
+7. Tắt M4 bằng hai chân ESP32 trước (không qua I2C), rồi mới ghi thanh ghi driver, nên I2C hỏng vẫn tắt được càng. Hai lệnh càng chồng nhau (gọi từ hai task) thì lệnh sau giữ M4; lệnh trước kết thúc không tắt M4 của lệnh sau (sau review 21/12).
 
 Trong lúc càng chạy, thư viện không cộng góc từ gyro (robot đứng yên; rung của càng làm góc trôi), nên `robot.angle()` giữ nguyên.
 
@@ -69,12 +70,13 @@ Lần đọc đầu thì dò chân, theo thứ tự: cặp đã lưu trong `vbot
 - Bỏ qua: I2C (SCL, SDA = A5, A4), UART camera D3/D4, BOOT, LED RGB, D0/D1 (PSRAM) như Q11, và thêm chân của M3 (D2, A3) và M4 (A7, A6). Lí do thêm: `vbot_mdv2.py` điều khiển M3, M4 bằng chính các chân đó, phát xung Trig lên đó sẽ làm giật càng.
 - Tìm được thì ghi `{"sonar": [trig, echo]}` vào `vbot_config.json` ở gốc flash (chỉ ghi khi khác số đã lưu).
 - Không thấy cảm biến: trả 999, in một lần `VisionBot: không thấy cảm biến khoảng cách ...`; không dò lại tới khi khởi động lại.
+- Quét các chân trống chỉ chạy một lần: không thấy thì ghi `{"sonar": []}`, các lần chạy sau chỉ thử D7/D8 và D8/D7 (khoảng 0,1 giây). Lí do (sau review 21/12): lượt quét kéo từng chân trống xuống thấp vài µs rồi để thành input, nên servo hay LED cắm ở các chân đó sẽ tắt. Muốn quét lại thì chạy bench `sonar probe`. Chân Trig ứng viên trả về input ngay sau xung.
 
-Mỗi lần đọc phát một xung, `cm = µs / 58`, nhận 2 đến 400 cm, ngoài khoảng đó trả 999. Hai lần đọc cách nhau ít nhất 50 ms để tiếng vọng cũ tắt; gọi lại trong 30 ms thì trả số cũ. Một lần đọc chặn tối đa 25 ms (khi không có vật); dò chân lần đầu mất khoảng 0,1 giây khi cảm biến ở D7/D8, khoảng 0,5 giây khi phải quét, khoảng 0,4 giây khi không có cảm biến (đo trên mô phỏng).
+Mỗi lần đọc phát một xung, `cm = µs / 58`, nhận 2 đến 400 cm, ngoài khoảng đó trả 999. Hai lần phát xung cách nhau ít nhất 50 ms để tiếng vọng cũ tắt; gọi lại sớm hơn thì trả ngay số cũ, không chờ. Một lần đọc chỉ chặn trong lúc chờ tiếng vọng: khoảng 1 ms ở 12 cm, tối đa 25 ms khi không có vật. Lần đọc đầu chặn lâu hơn vì dò chân (đo trên mô phỏng): khoảng 55 ms khi cảm biến ở D7/D8, khoảng 0,3 giây khi phải quét, khoảng 0,25 giây khi không có cảm biến (lần sau 0,1 giây). Trong lúc chặn, bánh giữ mức điện cuối, vòng điều khiển chạy tiếp ngay sau đó.
 
 ### Màu (Q12)
 
-Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc đầu: cấu hình (thời gian tích phân 40 ms), bật đèn trắng của mạch line (thanh ghi 0x1A), chờ 100 ms, đọc 3 mẫu, rồi chạy một task nền đọc R, G, B mỗi 45 ms. `color()` trả trung bình 4 mẫu gần nhất (khoảng 180 ms), nên không chặn vòng điều khiển khi robot đang chạy.
+Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc đầu: cấu hình (thời gian tích phân 40 ms), bật đèn trắng của mạch line (thanh ghi 0x1A), chờ 85 ms (hai chu kì tích phân), đọc 1 mẫu, rồi chạy một task nền đọc R, G, B mỗi 45 ms. Lần đọc đầu chặn khoảng 90 ms. Task nền ngừng hơn 0,5 giây (chương trình chạy lại không reset) thì lần đọc sau tạo task mới. `color()` trả trung bình 4 mẫu gần nhất (khoảng 180 ms), nên không chặn vòng điều khiển khi robot đang chạy.
 
 - **So với màu đã học** (`is_color(giá trị)`): khớp khi khoảng cách tỉ lệ màu (r, g, b chia cho R+G+B) không quá 0,03 và độ sáng (R+G+B) chênh không quá 0,35 theo log (khoảng ±40%). Có độ sáng nên phân biệt được vạch đen với nền trắng (cùng màu xám).
 - **Màu có sẵn** (`is_color('red' | 'green' | 'blue')`): lấy màu tham chiếu gần nhất trong bảng tỉ lệ Thuận đo trên loại cảm biến này (`veml6040.py` `_COLOR_REFS`): đỏ, xanh lá, xanh dương, vàng, hồng thẫm, trắng. Chỉ đúng khi màu gần nhất là màu được hỏi; quá tối (R+G+B dưới 1.500) thì sai với cả ba.
@@ -99,6 +101,7 @@ Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc 
 
 ## Lệch so với `docs/decisions.md`
 
+- **Q11, quét chân chỉ một lần (sau review 21/12):** quét các chân trống chỉ chạy ở lần đầu không thấy cảm biến; sau đó ghi `[]` và chỉ thử D7/D8, D8/D7. Lí do ở mục Siêu âm. Cắm siêu âm vào chân khác sau lần đó thì chạy bench `sonar probe` để quét lại.
 - **Q11, chân bỏ qua khi dò:** thêm D2, A3, A6, A7 (chân của M3, M4) vào danh sách bỏ qua. Lí do ở mục Siêu âm. Nếu siêu âm cắm vào các chân đó thì sẽ không tìm thấy.
 - **Q8, đo rung:** thêm 600 ms bỏ qua ở đầu (xem bảng tự chốt). Ngưỡng, số cửa sổ và giới hạn 3,5 giây giữ như Q8.
 - **Q8, không có IMU:** thêm nhánh chạy theo thời gian; Q8 không nói tới trường hợp này.
@@ -108,7 +111,7 @@ Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc 
 
 **`mpy-cross` 1.26.1:** `vbot.py` (49,5 KB), `vbot_sensors.py` (17,6 KB), `vbot_mdv2.py`, `vbot_imu.py`, `tools/robot_bench.py` và bản gộp 71,7 KB (bước 1 là 48,5 KB) đều dịch được.
 
-**Mô phỏng bước 2** (`nice -n 10 python3 tests/sim_sensors.py`): mô hình càng trục vít (độ rơ 0,45 giây khi đổi chiều, hành trình 1,6 giây ở 60%, rung 0,02 đến 0,03 g khi chạy, 0,006 g khi ghì, như số đo 13/10); line, màu, siêu âm giả trên `machine` giả. **20/20 bài đạt:**
+**Mô phỏng bước 2** (`nice -n 10 python3 tests/sim_sensors.py`): mô hình càng trục vít (độ rơ 0,45 giây khi đổi chiều, hành trình 1,6 giây ở 60%, rung 0,02 đến 0,03 g khi chạy, 0,006 g khi ghì, như số đo 13/10); line, màu, siêu âm giả trên `machine` giả. **22/22 bài đạt** (thêm sau review 21/12: `t_grip_overlap` hai lệnh càng chồng nhau, lệnh sau giữ M4 và đóng hẳn; `t_grip_off_without_i2c` mất I2C khi càng chạy vẫn tắt được M4):
 
 | Bài | Kiểm | Kết quả trên mô hình |
 |---|---|---|
@@ -120,10 +123,10 @@ Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc 
 | `t_grip_no_imu` | không có MPU6050 | mở 2.100 ms, đóng 2.401 ms theo thời gian, nhắc một lần |
 | `t_grip_low_battery` | pin 75% | vẫn tự dừng, mở 2.801 ms |
 | `t_line_read_match`, `t_line_missing` | đọc từng mắt, so mẫu; thiếu mạch, cắm lại, lỗi I2C | đạt, nhắc một lần |
-| `t_sonar_d7d8` | cảm biến ở D7/D8 | dò 107 ms, chỉ chạm chân D7, lưu `[10, 17]` |
+| `t_sonar_d7d8` | cảm biến ở D7/D8 | dò 55 ms, chỉ chạm chân D7, lưu `[10, 17]`; đọc sau đó chặn 1,2 ms, gọi lại trong 50 ms trả ngay số cũ |
 | `t_sonar_reversed_plug` | cắm ngược D8/D7 | tìm thấy ở cặp thứ hai |
 | `t_sonar_other_pins` | cắm D9/D10 | quét 489 ms; lần khởi động sau thử cặp đã lưu trước, không quét |
-| `t_sonar_missing` | không có cảm biến | 397 ms, trả 999, nhắc một lần, không chạm chân bị loại |
+| `t_sonar_missing` | không có cảm biến | lần đầu 247 ms, lưu `[]`; lần khởi động sau 100 ms, chỉ thử D7/D8; trả 999, nhắc một lần, không chạm chân bị loại |
 | `t_sonar_range` | 10, 50, 300 cm, không vọng, 1 cm | đúng số; 999 khi ngoài 2 đến 400 cm |
 | `t_color_led_and_read` | đèn trắng tự bật, trung bình, task nền cập nhật | sai dưới 3% |
 | `t_color_learn_and_match` | học đỏ, xanh lá, xanh dương, nền, vạch rồi so chéo | mỗi màu chỉ khớp chính nó; tối 20% vẫn khớp, tối 60% thì không |
@@ -135,7 +138,7 @@ Mô hình chỉ kiểm logic. Ngưỡng rung, ngưỡng line, ngưỡng so màu 
 
 **Bộ đo trên mô phỏng** (`nice -n 10 python3 tests/sim_bench.py`): sau phần bước 1 (31 dòng như cũ), chạy `run_tests.py --step 2` với người đo giả: 25 dòng CSV, đúng số phép đo; siêu âm cắm ngược vẫn dò ra `17/10`; không dòng nào "KHÔNG ĐẠT".
 
-**Bước 1 vẫn đạt:** `tests/sim_motion.py` 19/19.
+**Bước 1 vẫn đạt:** `tests/sim_motion.py` 22/22.
 
 ## Thử trên robot
 

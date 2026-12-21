@@ -199,6 +199,11 @@ class FakeDriver:
     def stop(self, mask=63):
         self.set_motors(mask, 0)
 
+    def _stop_esp(self, mask):
+        # M3/M4 pins on the ESP32 itself: works without the I2C bus (vbot_mdv2.py)
+        if mask & 8:
+            PLANT.grip_u = 0
+
     def battery(self):
         i2c_cost()
         return round(7.8 * PLANT.battery, 1)
@@ -600,10 +605,99 @@ async def t_low_battery(out):
     return '30 cm: %.2f; quay 90: %.2f; tốc độ 1 đứng tối đa %d/%d ms' % (d30, t90, wl, wr)
 
 
+async def t_repeated_continuous(out):
+    # move() / set_wheels() called again and again in a loop (line following) must not restart from 0
+    res = []
+    dist = {}
+    for period in (None, 25, 100):
+        r = new_robot()
+        await r.setup()
+        d0 = PLANT.distance()
+        t0 = time.ticks_ms()
+        if period is None:
+            await r.move('forward', 50)
+            await asyncio.sleep_ms(2000)
+        else:
+            while time.ticks_ms() - t0 < 2000:
+                await r.move('forward', 50)
+                await asyncio.sleep_ms(period)
+        dist[period] = PLANT.distance() - d0
+        assert abs(PLANT.y) < 1.0 and abs(PLANT.heading) < 2.0, (period, PLANT.y, PLANT.heading)
+        await r.stop()
+    for period in (25, 100):
+        assert dist[period] > 0.95 * dist[None], dist
+    res.append('tới 50 trong 2 s: một lần %.1f cm, gọi mỗi 25 ms %.1f cm' % (dist[None], dist[25]))
+    # line following style: alternate wheel speeds every 50 ms
+    r = new_robot()
+    await r.setup()
+    d0 = PLANT.distance()
+    t0 = time.ticks_ms()
+    k = 0
+    while time.ticks_ms() - t0 < 2000:
+        k += 1
+        await (r.set_wheels(50, 30) if k % 2 else r.set_wheels(30, 50))
+        await asyncio.sleep_ms(50)
+    d = PLANT.distance() - d0
+    assert d > 0.6 * dist[None], d
+    res.append('set_wheels xen kẽ mỗi 50 ms %.1f cm' % d)
+    # forward / turn left alternating (Rover-style line follow) keeps moving and the loop does not restart
+    gen = r._gen
+    await r.move('forward', 40)
+    for _ in range(20):
+        await r.move('left', 40)
+        await asyncio.sleep_ms(40)
+        await r.move('forward', 40)
+        await asyncio.sleep_ms(40)
+    assert r._gen == gen, 'a new control task was started'
+    await r.stop()
+    await asyncio.sleep_ms(300)
+    assert PLANT.u == [0, 0] and abs(PLANT.w[0]) < 1
+    return '; '.join(res)
+
+
+async def t_i2c_write_error(out):
+    # one failed I2C write must end the command (False), never raise into the student's program
+    r = new_robot()
+    await r.setup()
+    orig = FakeDriver.set_motors
+    calls = [0]
+
+    def flaky(self, mask, speed):
+        calls[0] += 1
+        if calls[0] == 30:
+            raise OSError(19)
+        return orig(self, mask, speed)
+
+    FakeDriver.set_motors = flaky
+    try:
+        ok = await r.move_distance('forward', 30, 50)
+        calls[0] = 0
+        ok2 = await r.turn_angle('right', 90, 50)
+    finally:
+        FakeDriver.set_motors = orig
+    assert ok is False and ok2 is False and r.last_result == 'i2c', (ok, ok2, r.last_result)
+    assert 'lỗi kết nối' in out.text()
+    assert await r.move_distance('forward', 10, 50)
+
+
+async def t_restart_without_reset(out):
+    # the app runs the program again without a reset: the old gyro task is gone, setup() must start a new one
+    r = new_robot()
+    await r.setup()
+    r._bg.cancel()
+    await asyncio.sleep_ms(700)
+    await r.setup()
+    beat = r._bg_beat
+    await asyncio.sleep_ms(100)
+    assert r._bg_beat != beat, 'no gyro task after the second setup()'
+    ok = await r.turn_angle('right', 90, 50)
+    assert ok and abs(r.angle() - 90) < 3, r.angle()
+
+
 TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
          t_wheels_and_stop, t_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
-         t_square_closes, t_i2c_lost, t_low_battery]
+         t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
 
 
 async def run_all(names):

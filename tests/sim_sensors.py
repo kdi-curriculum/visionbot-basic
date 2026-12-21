@@ -207,11 +207,16 @@ async def t_sonar_d7d8(out):
     assert VS.load_config().get('sonar') == [10, 17]
     assert F.WORLD.driven == {10}, F.WORLD.driven
     F.WORLD.sonar_cm = 12.0
-    await asyncio.sleep_ms(40)
+    t1 = time.ticks_us()
+    assert r.sonar_cm() == d                # inside 50 ms of the last ping: last reading, no waiting
+    assert time.ticks_us() - t1 < 1000
+    await asyncio.sleep_ms(60)
+    t1 = time.ticks_us()
     assert abs(r.sonar_cm() - 12) < 0.5
-    assert r.sonar_cm() == r.sonar_cm()   # cached inside 30 ms
+    blocked = (time.ticks_us() - t1) / 1000
+    assert blocked < 5, blocked             # echo of 12 cm: about 1 ms
     _excluded_ok()
-    return 'dò %d ms, đọc %.1f cm' % (t, d)
+    return 'dò %d ms, đọc %.1f cm; một lần đọc sau đó chặn %.1f ms' % (t, d, blocked)
 
 
 async def t_sonar_reversed_plug(out):
@@ -250,9 +255,16 @@ async def t_sonar_missing(out):
     assert vals == [999, 999, 999], vals
     assert out.text().count('không thấy cảm biến khoảng cách') == 1, out.text()
     assert t < 1500, t
-    assert VS.load_config().get('sonar') is None
+    assert VS.load_config().get('sonar') == [], VS.load_config()
     _excluded_ok()
-    return 'dò hết %d ms, trả 999' % t
+    # next power on: "not found" is saved, so only D7/D8 and D8/D7 are tried (no scan of the other pins)
+    r2 = vbot.VisionBot()
+    F.WORLD.driven = set()
+    t0 = ms()
+    assert r2.sonar_cm() == 999
+    t2 = ms() - t0
+    assert F.WORLD.driven <= {10, 17}, F.WORLD.driven
+    return 'lần đầu dò hết %d ms; lần khởi động sau %d ms, chỉ thử D7/D8; trả 999' % (t, t2)
 
 
 async def t_sonar_range(out):
@@ -360,8 +372,40 @@ async def t_sensors_while_driving(out):
     return 'đi %.2f cm khi vòng đọc cảm biến chạy' % S.PLANT.distance()
 
 
+async def t_grip_overlap(out):
+    # a second gripper command while the first runs: the second one owns M4, reports the truth
+    res = []
+    for ready in (False, True):
+        r = S.new_robot()
+        if ready:
+            await r.setup()
+        a = asyncio.ensure_future(r.gripper('open'))
+        await asyncio.sleep_ms(1000)
+        ok_b = await r.gripper('close')
+        ok_a = await a
+        assert ok_a is False and ok_b and r.last_result == 'gripped', (ready, ok_a, ok_b, r.last_result)
+        assert S.PLANT.grip_pos == 0.0 and r.grip_state == 'close' and S.PLANT.grip_u == 0, (ready, S.PLANT.grip_pos)
+        assert S.PLANT.filter_on
+        res.append('%s: đóng hẳn sau %d ms' % ('đã khởi tạo' if ready else 'chưa khởi tạo', r.grip_ms))
+    return '; '.join(res)
+
+
+async def t_grip_off_without_i2c(out):
+    # the driver bus fails while the gripper runs: M4 (ESP32 pins) must still go off
+    r = S.new_robot()
+    await r.setup()
+    task = asyncio.ensure_future(r.gripper('open'))
+    await asyncio.sleep_ms(900)
+    S.PLANT.i2c_fail = True
+    r.stop_now()
+    await asyncio.sleep_ms(20)
+    assert S.PLANT.grip_u == 0, 'M4 still on'
+    assert (await task) is False
+    S.PLANT.i2c_fail = False
+
+
 TESTS = [t_grip_open_close, t_grip_holds_object, t_grip_stops_wheels_first, t_grip_timeout, t_grip_cut_by_stop,
-         t_grip_no_imu, t_grip_low_battery, t_grip_bad_action, t_line_read_match, t_line_missing, t_sonar_d7d8,
+         t_grip_no_imu, t_grip_low_battery, t_grip_bad_action, t_grip_overlap, t_grip_off_without_i2c, t_line_read_match, t_line_missing, t_sonar_d7d8,
          t_sonar_reversed_plug, t_sonar_other_pins, t_sonar_missing, t_sonar_range, t_color_led_and_read,
          t_color_learn_and_match, t_color_builtin, t_color_missing, t_sensors_while_driving]
 
