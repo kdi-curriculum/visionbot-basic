@@ -21,3 +21,14 @@ Thiết kế đã chốt: `docs/decisions.md`.
 App chỉ đọc nhánh mặc định (`main`), không nhận link nhánh khác (đã thử 21/12). Muốn thử một nhánh chưa merge thì đóng gói zip rồi dùng nút **Tải lên file zip** trong MỞ RỘNG, cách làm ở `docs/step3-blocks.md`, mục "Thử trên robot".
 
 Cài chung với extension VISION BOT của Thuận (`rnd-kdi/visionbot_espcam`) được: tên file Python, tên khối và đối tượng (`robot`) khác nhau. Hai nhóm khối cùng tên VISION BOT; nhóm của thư viện này có màu xanh mòng két và khối "khởi tạo Vision Bot" ở trên cùng. Không dùng khối của hai extension trong cùng một chương trình vì cả hai cùng điều khiển hai bánh.
+
+## Kiểm khi chưa có robot
+
+`tests/run_all.sh` chạy mọi bài kiểm không cần robot: cú pháp JS, khối Blockly (mỗi bản Blockly có trong `NODE_PATH`), Python sinh từ khối chạy trên mô phỏng, mô phỏng lõi chuyển động, cảm biến, bộ đo, camera, và `mpy-cross` cho các file robot chạy. Thiếu công cụ nào thì bài đó báo `SKIP`, không báo lỗi. Cách cài công cụ và biến môi trường ghi ở đầu script.
+
+```bash
+tests/run_all.sh                    # mọi bài chạy được trên máy này
+tests/run_all.sh sim_motion blocks_blockly9   # chỉ vài bài
+```
+
+GitHub Actions (`.github/workflows/tests.yml`) chạy script này trên mỗi PR, cài đủ công cụ, và coi `SKIP` là lỗi.
