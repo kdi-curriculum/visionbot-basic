@@ -13,7 +13,7 @@ Extension OhStem của thư viện `visionbot-basic`: một nhóm khối VISION 
 | [`toolbox.xml`](../toolbox.xml) | Nhóm VISION BOT, 5 nhãn mục, giá trị mẫu |
 | [`languages/vi.js`](../languages/vi.js), [`languages/en.js`](../languages/en.js) | Câu khối và tooltip |
 | [`images/`](../images) | Icon SVG: `robot`, `gripper`, `line`, `wave`, `drop`, `line_on`, `line_off` |
-| [`poster.png`](../poster.png) | Ảnh trong danh sách extension (vẽ bằng `tools/make_poster.py`) |
+| [`poster.png`](../poster.png), [`brand/`](../brand) | Ảnh trong danh sách extension và logo (`logo.svg`, `logo-128.png`, nguồn `poster.svg`; Antigravity Gemini Neon vẽ, cách xuất lại PNG ở `brand/README.md`) |
 | [`tools/build_icons.py`](../tools/build_icons.py) | Chép `images/*.svg` vào bảng icon của `definition.js` |
 | [`tests/blocks_test.js`](../tests/blocks_test.js) | Kiểm khối bằng gói npm `blockly`, sinh Python từ chương trình mẫu dùng đủ 18 khối |
 | [`tests/sim_blocks.py`](../tests/sim_blocks.py) | Chạy Python sinh ra trên mô phỏng |

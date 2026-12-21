@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" width="480" height="320">
+  <defs>
+    <linearGradient id="posterBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#149684"/>
+      <stop offset="50%" stop-color="#0f7b6c"/>
+      <stop offset="100%" stop-color="#084e45"/>
+    </linearGradient>
+    <linearGradient id="visorGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#063a33"/>
+      <stop offset="100%" stop-color="#0a5248"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="480" height="320" fill="url(#posterBg)"/>
+
+  <!-- Subtle flat circular tech backdrop cleanly framing robot -->
+  <circle cx="240" cy="108" r="82" fill="#ffffff" fill-opacity="0.06"/>
+  <circle cx="240" cy="108" r="97" fill="none" stroke="#5eead4" stroke-opacity="0.16" stroke-width="1.5" stroke-dasharray="5 7"/>
+
+  <!-- Subtle vision viewfinder corner brackets -->
+  <g fill="none" stroke="#5eead4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 22 44 L 22 22 L 44 22"/>
+    <path d="M 436 22 L 458 22 L 458 44"/>
+    <path d="M 22 276 L 22 298 L 44 298"/>
+    <path d="M 436 298 L 458 298 L 458 276"/>
+  </g>
+
+  <!-- Centered Vision Bot mark (matching logo.svg geometry) -->
+  <g transform="translate(144, 12) scale(0.75)">
+    <!-- Ultrasonic sensing waves -->
+    <path d="M 105 44 A 30 30 0 0 1 151 44" fill="none" stroke="#5eead4" stroke-opacity="0.55" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M 114 56 A 18 18 0 0 1 142 56" fill="none" stroke="#5eead4" stroke-width="5.5" stroke-linecap="round"/>
+
+    <!-- Front mechanical gripper -->
+    <path d="M 94 88 L 68 61 L 96 35" fill="none" stroke="#ffffff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 162 88 L 188 61 L 160 35" fill="none" stroke="#ffffff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Wheel axles -->
+    <rect x="54" y="152" width="18" height="18" rx="3" fill="#ffffff"/>
+    <rect x="184" y="152" width="18" height="18" rx="3" fill="#ffffff"/>
+
+    <!-- Left encoder wheel -->
+    <rect x="32" y="120" width="26" height="82" rx="10" fill="#ffffff"/>
+    <rect x="37" y="133" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="37" y="149" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="37" y="165" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="37" y="181" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+
+    <!-- Right encoder wheel -->
+    <rect x="198" y="120" width="26" height="82" rx="10" fill="#ffffff"/>
+    <rect x="203" y="133" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="203" y="149" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="203" y="165" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+    <rect x="203" y="181" width="16" height="4.8" rx="2.4" fill="#0b5f54"/>
+
+    <!-- Main rover chassis -->
+    <path d="M 86 82 L 170 82 Q 188 82 188 100 L 188 198 Q 188 218 168 218 L 88 218 Q 68 218 68 198 L 68 100 Q 68 82 86 82 Z" fill="#ffffff"/>
+
+    <!-- 5-eye line sensor array -->
+    <rect x="82" y="93" width="92" height="16" rx="8" fill="#07443c"/>
+    <circle cx="96" cy="101" r="3.6" fill="#ffffff" fill-opacity="0.42"/>
+    <circle cx="112" cy="101" r="3.6" fill="#ffffff" fill-opacity="0.8"/>
+    <circle cx="128" cy="101" r="4.5" fill="#5eead4"/>
+    <circle cx="144" cy="101" r="3.6" fill="#ffffff" fill-opacity="0.8"/>
+    <circle cx="160" cy="101" r="3.6" fill="#ffffff" fill-opacity="0.42"/>
+
+    <!-- Optical / ultrasonic sensor bay -->
+    <rect x="80" y="118" width="96" height="58" rx="15" fill="url(#visorGrad)"/>
+    <line x1="120" y1="147" x2="136" y2="147" stroke="#5eead4" stroke-opacity="0.45" stroke-width="2.5" stroke-linecap="round"/>
+
+    <!-- Dual precision ultrasonic / optical transducers -->
+    <circle cx="105" cy="147" r="14" fill="#0b5c51" stroke="#ffffff" stroke-width="4.2"/>
+    <circle cx="105" cy="147" r="5.5" fill="#5eead4"/>
+
+    <circle cx="151" cy="147" r="14" fill="#0b5c51" stroke="#ffffff" stroke-width="4.2"/>
+    <circle cx="151" cy="147" r="5.5" fill="#5eead4"/>
+
+    <!-- Rear chassis cooling vents / mechanical deck detail -->
+    <rect x="110.5" y="189" width="6.5" height="16" rx="3.25" fill="#0f7b6c"/>
+    <rect x="124.75" y="189" width="6.5" height="16" rx="3.25" fill="#0f7b6c"/>
+    <rect x="139" y="189" width="6.5" height="16" rx="3.25" fill="#0f7b6c"/>
+  </g>
+
+  <!-- Title -->
+  <text x="240" y="248" text-anchor="middle" fill="#ffffff"
+        font-family="DejaVu Sans, Noto Sans, Liberation Sans, sans-serif"
+        font-size="40" font-weight="bold" letter-spacing="3.5">VISION BOT</text>
+
+  <!-- Subtitle pill -->
+  <rect x="170" y="264" width="140" height="28" rx="14" fill="#07443c" fill-opacity="0.72" stroke="#5eead4" stroke-opacity="0.4" stroke-width="1.2"/>
+  <text x="240" y="283" text-anchor="middle" fill="#ccfbf1"
+        font-family="DejaVu Sans, Noto Sans, Liberation Sans, sans-serif"
+        font-size="14.5" font-weight="bold" letter-spacing="2">M2.1 · KDI</text>
+</svg>
