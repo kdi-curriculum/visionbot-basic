@@ -4,6 +4,8 @@ Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng
 
 Thiết kế đã chốt: `docs/decisions.md`.
 
+Hướng dẫn dùng khối: cho giáo viên `docs/guide-teacher.md` (chuẩn bị robot, cách các khối chạy, dòng nhắc `VisionBot: ...`), cho học sinh `docs/guide-student.md` (thẻ khối, ví dụ).
+
 Đang làm, chưa chạy trên robot.
 
 - Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
