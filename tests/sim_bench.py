@@ -20,6 +20,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import sim_motion as S  # noqa: E402  (patches time/asyncio, fakes driver and gyro)
+import fake_machine as F  # noqa: E402
 import vbot_link  # noqa: E402
 import run_tests  # noqa: E402
 
@@ -48,6 +49,7 @@ class FakeLink(vbot_link.Link):
         compile(code, "bundle", "exec")  # the real bundle must at least compile
         ns = {"__name__": "bench"}
         ns.update({k: getattr(S.vbot, k) for k in dir(S.vbot) if not k.startswith("__")})
+        ns.update({k: getattr(S.vbot_sensors, k) for k in dir(S.vbot_sensors) if not k.startswith("__")})
         ns["robot"] = S.vbot.VisionBot()
         src = open(os.path.join(ROOT, "tools", "robot_bench.py"), encoding="utf-8").read()
         exec(compile(src, "robot_bench.py", "exec"), ns)
@@ -132,12 +134,78 @@ def main():
         assert by[t][0]["gyro_ok"] == "0" and by[t][0]["q18_pass"] == "dat", by[t][0]
     for r in rows:
         assert r["battery_v"] != "" and r["robot_result"] != "", r
-    print("PASS sim_bench: %d dòng CSV, %d câu hỏi, file %s" % (len(rows), len(asked), files[0]))
+    print("PASS sim_bench bước 1: %d dòng CSV, %d câu hỏi, file %s" % (len(rows), len(asked), files[0]))
     for t in ("speed_1", "speed_10", "forward_30", "turn_90", "turn_360", "block_left", "fault_weak"):
         r = by[t][0]
         print("  %-13s %-12s robot %s cm / %s độ, %s ms, still %s/%s, dev %s/%s" % (
             t, r["robot_result"], r["robot_dist_cm"], r["robot_angle_deg"], r["robot_ms"], r["still_l_ms"],
             r["still_r_ms"], r["dev_l_pct"], r["dev_r_pct"]))
+    return step2(loop, link, said, out)
+
+
+def _surface(name, total=15000):
+    for n, cr, cg, cb in S.vbot_sensors.BUILTIN:
+        if n == name:
+            return (int(cr * total), int(cg * total), int(cb * total))
+
+
+def step2(loop, link, said, out):
+    for t in asyncio.all_tasks(loop):   # the step 1 bench loop would still read the BLE messages
+        t.cancel()
+    loop.run_until_complete(asyncio.sleep(0.01))
+    S.new_robot()
+    F.WORLD.sonar_pins = (17, 10)  # plugged reversed: the probe must still find it
+    asked = []
+    surfaces = {"giấy đỏ": _surface("red"), "giấy xanh lá": _surface("green"), "giấy xanh dương": _surface("blue"),
+                "nền sa bàn": _surface("white"), "vạch đen": (900, 1000, 800)}
+
+    def fake_input(prompt=""):
+        asked.append(prompt)
+        last = said[-1] if said else ""
+        if "Enter để chạy" in prompt:
+            for key, srf in surfaces.items():
+                if "lên " + key in last:
+                    F.WORLD.surface = srf
+            if "nằm trên nền" in last:
+                F.WORLD.line_raw = [3900, 3920, 3880, 3910, 3930]
+            if "nằm trên vạch" in last:
+                F.WORLD.line_raw = [1500, 2100, 1800, 1600, 2300]
+            for cm in (10, 30, 50):
+                if "cảm biến siêu âm %d cm" % cm in last:
+                    F.WORLD.sonar_cm = cm + 0.4
+        if "Đặt vật giữa hai càng" in prompt:
+            S.PLANT.grip_object = 0.4
+        return ""
+
+    builtins.input = fake_input
+    shutil.rmtree(out, ignore_errors=True)
+    rc = loop.run_until_complete(asyncio.wait_for(run_tests.main(["--battery", "full", "--step", "2", "--out", out]), 3600))
+    files = glob.glob(os.path.join(out, "q17s2_*.csv"))
+    assert rc == 0 and len(files) == 1, (rc, files)
+    rows = list(csv.DictReader(open(files[0], encoding="utf-8-sig")))
+    by = {}
+    for r in rows:
+        by.setdefault(r["test"], []).append(r)
+    want = {"grip_open": 3, "grip_close": 3, "grip_object": 1, "sonar_probe": 1, "sonar_10": 1, "sonar_30": 1,
+            "sonar_50": 1, "line_floor_led0": 1, "line_floor_led1": 1, "line_line_led0": 1, "line_line_led1": 1}
+    for name in ("red", "green", "blue", "floor", "line"):
+        want["color_learn_" + name] = 1
+        want["color_check_" + name] = 1
+    got = {k: len(v) for k, v in by.items()}
+    assert got == want, got
+    bad = [(r["test"], r["robot_result"], r["data"]) for r in rows if r["q18_pass"] == "KHONG DAT"]
+    assert not bad, bad
+    assert "pins=17/10" in by["sonar_probe"][0]["data"], by["sonar_probe"][0]
+    for cm in (10, 30, 50):
+        r = by["sonar_%d" % cm][0]
+        got_cm = float(r["data"].split("cm=")[1].split()[0])
+        assert abs(got_cm - cm - 0.4) < 0.5 and r["ruler"] == str(cm), r
+    assert [r["robot_result"] for r in by["grip_open"]] == ["gripped", "gripped", "nudge"], by["grip_open"]
+    assert all(r["robot"] == "ohstem-sim" for r in rows)
+    print("PASS sim_bench bước 2: %d dòng CSV, %d câu hỏi, file %s" % (len(rows), len(asked), files[0]))
+    for t in ("grip_open", "grip_object", "sonar_probe", "sonar_30", "color_check_green", "line_line_led1"):
+        r = by[t][0]
+        print("  %-18s %-8s %s ms  %s" % (t, r["robot_result"], r["robot_ms"], r["data"][:110]))
     return 0
 
 

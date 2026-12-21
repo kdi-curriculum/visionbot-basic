@@ -1,6 +1,7 @@
 # visionbot-basic: motion core for the Vision Bot (Yolo UNO / ORC Control Hub, MicroPython 1.26, asyncio).
 #
-# Design: docs/decisions.md (Q3, Q5, Q6, Q7, Q14, Q15). API and test results: docs/step1-motion-core.md.
+# Design: docs/decisions.md (Q3, Q5, Q6, Q7, Q14, Q15; step 2: Q8-Q12). API and test results:
+# docs/step1-motion-core.md, docs/step2-sensors.md.
 #
 #   from vbot import *
 #   await robot.setup(E1, E2)                       # left wheel port, right wheel port
@@ -11,6 +12,8 @@
 #   await robot.set_wheels(30, -30)                 # returns at once
 #   await robot.stop()                              # brake, then release; cuts any running command
 #   robot.distance(), robot.angle(), robot.reset_distance_angle()
+#   await robot.gripper('open')                     # 'open' | 'close', waits until done (step 2)
+#   robot.line_match(0, 1, 1, 0, 0), robot.line_read(3), robot.sonar_cm(), robot.color(), robot.is_color('red')
 #
 # Every wheel follows a reference angle on its encoder (position control, no speed PID): the reference moves
 # at the wanted speed, a wheel that falls behind gets more duty until it moves. That is what keeps speed 1-2
@@ -21,11 +24,13 @@ import asyncio
 import time
 import math
 from vbot_mdv2 import MotorDriverV2  # local import
-from vbot_imu import Mpu6050, GYRO_LSB_PER_DPS  # local import
+from vbot_imu import Mpu6050, GYRO_LSB_PER_DPS, ACCEL_LSB_PER_G  # local import
+from vbot_sensors import Line5, Sonar, ColorSensor  # local import
 
 E1 = 16
 E2 = 32
 _BOTH = 48  # E1 | E2
+_GRIP_PORT = 8  # M4: gripper motor (DC motor + lead screw, no encoder, no end switch)
 
 WHEEL_DIAMETER_MM = 65.0   # robot ohstem-yolo-uno-ec34, 29/11/2026 (main_ble.py used 80 mm: encoder read 20-30% long)
 WHEEL_TRACK_MM = 116.6
@@ -97,6 +102,15 @@ class VisionBot:
             'nudge_duty': 35.0, 'nudge_duty_max': 70.0, 'nudges': 8,
             'nudge_ms0': 30, 'nudge_ms_per_deg': 15, 'nudge_ms_max': 150,
             'brake_ms': 150,
+            # gripper on M4 (Q8, Q9), numbers from rnd/README.md and rnd/tools/cang_tu_dung.py (13/10/2026):
+            # at 60% + opens, - closes; running 0.013..0.06 g, gripped 0.004..0.008 g (accelerometer std,
+            # low pass filter off), threshold 0.009 g, 2 windows of 100 ms in a row, 3.5 s at most.
+            'grip_duty': 60.0, 'grip_vib': 0.009, 'grip_win_ms': 100, 'grip_windows': 2,
+            'grip_skip_ms': 600,   # no stall check at the start: lead screw backlash (main_ble.py kep, 14/10)
+            'grip_max_ms': 3500,
+            'grip_nudge_ms': 300,  # same command again: one short squeeze
+            'grip_open_ms': 2100, 'grip_close_ms': 2400,  # timed fallback without IMU (rnd/README.md)
+            'still_max_ms': 1000,  # gripper waits at most this long for the wheels to stand still
         }
         self._md = None
         self._imu = None
@@ -131,6 +145,14 @@ class VisionBot:
         self._raw = [0, 0]
         self._odo0 = [0.0, 0.0]
         self._enc_prev = None
+        # step 2: gripper state and sensors, created on first use
+        self.grip_state = None     # None (unknown, e.g. after power on or a cut), 'open', 'close'
+        self.grip_ms = 0           # duration of the last gripper command
+        self.grip_log = None       # set to [] to record the vibration of every window (bench tool)
+        self._grip_warned = False
+        self._line = None
+        self._sonar = None
+        self._color = None
 
     # ------------------------------------------------------------------ setup
 
@@ -963,10 +985,229 @@ class VisionBot:
     async def stop(self):
         # brake now, then release (no holding); cuts any running command, also from another task.
         if not self._ready:
+            self._gen += 1  # still cuts a running gripper command (it stops M4 itself)
             return
         gen = self._claim()
         self._goal = None
         await self._finish(gen, 'stopped')
 
+    def stop_now(self):
+        # synchronous emergency stop (app stop button, see stop_all()): all motors off, every command cut
+        self._gen += 1
+        self._moving = False
+        self._goal = None
+        if self._md is not None:
+            try:
+                self._md.stop(_BOTH | _GRIP_PORT)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ gripper (Q8, Q9)
+
+    def _hw(self):
+        # motor driver and IMU without the full setup (the gripper works before "khởi tạo Vision Bot")
+        if self._md is None:
+            self._md = MotorDriverV2()
+        if self._imu is None:
+            try:
+                self._imu = Mpu6050()
+            except OSError:
+                self._imu = None
+
+    def _vibration(self, samples):
+        # std of the accelerometer magnitude (g) over the samples [(n, sum, sum of squares)]
+        n, s, sq = samples
+        if n < 2:
+            return None
+        m = s / n
+        return math.sqrt(max(0.0, sq / n - m * m))
+
+    async def _wait_still(self, gen):
+        # wheels stand still: encoders move less than 2 deg over 100 ms (max still_max_ms)
+        t0 = _ms()
+        prev = None
+        while time.ticks_diff(_ms(), t0) < self.p['still_max_ms']:
+            await asyncio.sleep_ms(20)
+            if gen != self._gen:
+                return False
+            try:
+                self._read_wheels()
+            except OSError:
+                return True
+            cur = (self.left.pos, self.right.pos, _ms())
+            if prev is None:
+                prev = cur
+                continue
+            if abs(cur[0] - prev[0]) >= 2 or abs(cur[1] - prev[1]) >= 2:
+                prev = cur
+            elif time.ticks_diff(cur[2], prev[2]) >= 100:
+                return True
+        return True
+
+    async def gripper(self, action):
+        # 'open' / 'close' the gripper on M4; waits until done (Q8, Q9, Q14).
+        # Stops the wheels first and waits until the robot stands still. Runs until the accelerometer says the
+        # gripper is pressing (2 windows of 100 ms under 0.009 g), 3.5 s at most. Calling the state it is
+        # already in gives one short squeeze. Returns True when done, False when cut by stop() or a new command.
+        if action not in ('open', 'close'):
+            raise ValueError('VisionBot: càng chỉ có open (mở) hoặc close (đóng)')
+        p = self.p
+        s = 1 if action == 'open' else -1
+        self._hw()
+        md = self._md
+        gen = self._claim()
+        if self._ready:
+            self._goal = None
+            try:
+                md.brake(_BOTH)
+            except OSError:
+                pass
+            await asyncio.sleep_ms(p['brake_ms'])
+            if gen != self._gen:
+                return False
+            try:
+                md.stop(_BOTH)
+            except OSError:
+                pass
+            if not await self._wait_still(gen):
+                return False
+        duty = int(s * p['grip_duty'])
+        t0 = _ms()
+        if self.grip_state == action:
+            why = await self._grip_run(gen, duty, p['grip_nudge_ms'], False)
+            why = 'nudge' if why == 'time' else why
+        elif self._imu is None:
+            if not self._grip_warned:
+                self._grip_warned = True
+                _say('không thấy cảm biến góc, càng chạy theo thời gian (không tự dừng khi kẹp vật)')
+            why = await self._grip_run(gen, duty, p['grip_open_ms'] if s > 0 else p['grip_close_ms'], False)
+            why = 'timed' if why == 'time' else why
+        else:
+            why = await self._grip_run(gen, duty, p['grip_max_ms'], True)
+            if why == 'time':
+                why = 'timeout'
+                _say('càng chạy hết %.1f giây mà chưa thấy bị ghì' % (p['grip_max_ms'] / 1000))
+        self.grip_ms = time.ticks_diff(_ms(), t0)
+        self.last_result = why
+        if why == 'cut':
+            self.grip_state = None
+            return False
+        self.grip_state = action
+        if gen == self._gen:
+            self._moving = False
+            self._motion_end = _ms()
+        return True
+
+    async def _grip_run(self, gen, duty, max_ms, detect):
+        # run M4 at duty until max_ms ('time'), a stall ('gripped', detect only) or a cut ('cut'). M4 always ends off.
+        p = self.p
+        md = self._md
+        imu = self._imu
+        filt = False
+        win = None
+        low = 0
+        why = 'time'
+        try:
+            if detect:
+                try:
+                    imu.set_filter(False)   # the 0.009 g threshold was measured without the low pass filter
+                    filt = True
+                except OSError:
+                    detect = False
+            md.set_motors(_GRIP_PORT, duty)
+            t0 = _ms()
+            w0 = None
+            errs = 0
+            while True:
+                await asyncio.sleep_ms(0)
+                if gen != self._gen:
+                    why = 'cut'
+                    break
+                now = _ms()
+                el = time.ticks_diff(now, t0)
+                if el >= max_ms:
+                    break
+                if not detect or el < p['grip_skip_ms']:
+                    await asyncio.sleep_ms(5)
+                    continue
+                try:
+                    ax, ay, az = imu.accel_raw()
+                    errs = 0
+                except OSError:
+                    errs += 1
+                    if errs > 20:
+                        detect = False
+                    continue
+                a = math.sqrt(ax * ax + ay * ay + az * az) / ACCEL_LSB_PER_G
+                if w0 is None:
+                    w0 = now
+                    win = [0, 0.0, 0.0]
+                win[0] += 1
+                win[1] += a
+                win[2] += a * a
+                if time.ticks_diff(now, w0) >= p['grip_win_ms']:
+                    v = self._vibration(win)
+                    if self.grip_log is not None and len(self.grip_log) < 60:
+                        self.grip_log.append((el, round(v, 4) if v is not None else -1, win[0]))
+                    w0 = None
+                    if v is not None and v < p['grip_vib']:
+                        low += 1
+                        if low >= p['grip_windows']:
+                            why = 'gripped'
+                            break
+                    else:
+                        low = 0
+        finally:
+            try:
+                md.stop(_GRIP_PORT)
+            except Exception:
+                pass
+            if filt:
+                try:
+                    imu.set_filter(True)
+                except Exception:
+                    pass
+            self._imu_t = time.ticks_us()  # the heading was not integrated meanwhile (robot still)
+        return why
+
+    # ------------------------------------------------------------------ sensors (Q10, Q11, Q12)
+
+    def _line5(self):
+        if self._line is None:
+            self._line = Line5()
+        return self._line
+
+    def line_match(self, s1, s2, s3, s4, s5):
+        # True when the 5 eyes see exactly this pattern (1 = sees the line, 0 = background)
+        return self._line5().match((s1, s2, s3, s4, s5))
+
+    def line_read(self, index):
+        # one eye (1..5): 1 sees the line, 0 background
+        return self._line5().read(index)
+
+    def sonar_cm(self):
+        # distance in front (cm); 999 when nothing answers
+        if self._sonar is None:
+            self._sonar = Sonar()
+        return self._sonar.distance_cm()
+
+    def _color_sensor(self):
+        if self._color is None:
+            self._color = ColorSensor(self._line5())
+        return self._color
+
+    def color(self):
+        # colour seen now: raw (R, G, B), average of the last 4 samples
+        return self._color_sensor().read()
+
+    def is_color(self, ref):
+        # ref: a value from color() (learned colour) or 'red' / 'green' / 'blue'
+        return self._color_sensor().is_color(ref)
+
 
 robot = VisionBot()
+
+
+def stop_all():
+    # called by the OhStem app when the program is stopped (same hook as the Rover extension)
+    robot.stop_now()

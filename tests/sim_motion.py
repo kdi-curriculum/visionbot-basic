@@ -53,6 +53,14 @@ time.ticks_ms = lambda: sim_us() // 1000
 time.ticks_diff = lambda a, b: a - b
 
 
+def _advance_us(us):
+    VT[0] += us / 1e6
+
+
+time.sleep_us = _advance_us                       # blocking waits of the sensor code move the clock
+time.sleep_ms = lambda ms: _advance_us(ms * 1000)
+
+
 async def _sleep_ms(ms):
     await asyncio.sleep(ms / 1000)
 
@@ -86,6 +94,16 @@ class Plant:
         self.shake_until = 0
         self.sign = [1, -1]
         self.i2c_fail = False
+        # gripper on M4 (rnd/README.md 13/10: + opens; open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash)
+        self.grip_u = 0.0
+        self.grip_pos = 0.0          # 0 closed .. 1 open
+        self.grip_dir = 0            # direction of the last motion (backlash when it changes)
+        self.grip_slack = 0.0        # s of backlash still to take up
+        self.grip_travel_s = 1.6     # full stroke at 60% duty
+        self.grip_object = None      # closing stops here (an object between the jaws), e.g. 0.4
+        self.grip_vib = 0.0          # current accelerometer std (g)
+        self.grip_stall_ms = 0.0     # time spent pressing at an end
+        self.filter_on = True
 
     def step(self):
         now = sim_us()
@@ -93,6 +111,33 @@ class Plant:
             dt_us = min(1000, now - self.t)
             self.t += dt_us
             self._integrate(dt_us / 1e6)
+            self._grip(dt_us / 1e6)
+
+    def _grip(self, dt):
+        u = self.grip_u
+        if abs(u) < 25:
+            self.grip_vib = 0.003
+            self.grip_stall_ms = 0.0
+            return
+        d = 1 if u > 0 else -1
+        if d != self.grip_dir:
+            self.grip_dir = d
+            self.grip_slack = 0.45
+        if self.grip_slack > 0:
+            self.grip_slack -= dt
+            self.grip_vib = 0.03         # motor spins freely through the backlash
+            return
+        rate = (abs(u) - 20) / 40 / self.grip_travel_s * self.battery
+        lo = self.grip_object if (d < 0 and self.grip_object is not None) else 0.0
+        new = self.grip_pos + d * rate * dt
+        if new >= 1.0 or new <= lo:
+            self.grip_pos = 1.0 if new >= 1.0 else lo
+            self.grip_vib = 0.006        # pressing: 0.004..0.008 g (13/10)
+            self.grip_stall_ms += dt * 1000
+        else:
+            self.grip_pos = new
+            self.grip_vib = 0.02 + 0.01 * random.random()
+            self.grip_stall_ms = 0.0
 
     def _integrate(self, dt):
         for i in range(2):
@@ -148,6 +193,8 @@ class FakeDriver:
         for i in _idx(mask):
             PLANT.u[i] = speed
             PLANT.brake[i] = False
+        if mask & 8:
+            PLANT.grip_u = speed
 
     def stop(self, mask=63):
         self.set_motors(mask, 0)
@@ -162,6 +209,8 @@ class FakeDriver:
         for i in _idx(mask):
             PLANT.u[i] = 0
             PLANT.brake[i] = True
+        if mask & 8:
+            PLANT.grip_u = 0
 
     def get_encoder(self, motors=63):
         i2c_cost(2)
@@ -183,11 +232,28 @@ class FakeImu:
             noise += random.gauss(0, 200)
         return int(round(-PLANT.rot * LSB + PLANT.bias + noise))
 
+    def set_filter(self, on):
+        i2c_cost()
+        PLANT.filter_on = bool(on)
+
+    def accel_raw(self):
+        i2c_cost(0.6)
+        PLANT.step()
+        std = PLANT.grip_vib * (0.35 if PLANT.filter_on else 1.0)
+        z = 16384 * (1 + random.gauss(0, std))
+        return int(random.gauss(0, 30)), int(random.gauss(0, 30)), int(z)
+
 
 sys.modules['vbot_mdv2'] = types.SimpleNamespace(MotorDriverV2=FakeDriver)
-sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB)
+sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB, ACCEL_LSB_PER_G=16384)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_machine  # noqa: E402
+fake_machine.install(sim_us, _advance_us, i2c_cost)
 
 import vbot  # noqa: E402
+import vbot_sensors  # noqa: E402
+
+CONFIG_PATH = '/dev/shm/vbot_sim_config_%d.json' % os.getpid()
 
 
 class Out(io.StringIO):
@@ -199,6 +265,13 @@ def new_robot():
     global PLANT
     PLANT = Plant()
     random.seed(1)
+    fake_machine.reset()
+    vbot_sensors._i2c[0] = None
+    vbot_sensors.CONFIG_PATH = CONFIG_PATH
+    try:
+        os.remove(CONFIG_PATH)
+    except OSError:
+        pass
     return vbot.VisionBot()
 
 

@@ -1,8 +1,10 @@
-"""Bộ đo Q17 trên robot thật, chạy từng bước có người đo bằng thước (docs/step1-motion-core.md, mục "Thử trên robot").
+"""Bộ đo Q17 trên robot thật, chạy từng bước có người đo bằng thước (docs/step1-motion-core.md và
+docs/step2-sensors.md, mục "Thử trên robot").
 
 Chạy (Linux hoặc Windows, cần Python 3.9+ và `pip install bleak`):
-    python tools/run_tests.py                       # hỏi pin đầy hay yếu, chạy đủ các phần
+    python tools/run_tests.py                       # bước 1: hỏi pin đầy hay yếu, chạy đủ các phần
     python tools/run_tests.py --battery low --only turn,straight
+    python tools/run_tests.py --step 2              # bước 2: càng, siêu âm, màu, line
     python tools/run_tests.py --no-load             # robot đã chạy bench từ lần trước (không nạp lại)
 
 Script nạp vbot.py + bench vào RAM robot qua BLE (không ghi main.py), rồi với mỗi phép đo:
@@ -23,10 +25,14 @@ import vbot_link  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CM_PER_SPEED_S = 12 * math.pi * 6.5 / 360  # tốc độ 1 = 12 độ bánh/giây = 0,68 cm/giây (bánh 65 mm)
 SECTIONS = ["speed", "straight", "turn", "block", "fault"]
+SECTIONS2 = ["grip", "sonar", "color", "line"]
+DATA_SKIP = {"result", "ms", "dist", "angle", "wl", "wr", "gyro", "still_l", "still_r", "dev_l", "dev_r", "bat"}
 
-COLS = ["time", "battery_label", "battery_v", "section", "test", "rep", "command", "robot_result", "robot_ms",
+COLS = ["time", "robot", "battery_label", "battery_v", "section", "test", "rep", "command", "robot_result", "robot_ms",
         "robot_dist_cm", "robot_angle_deg", "wheel_l_deg", "wheel_r_deg", "gyro_ok", "still_l_ms", "still_r_ms",
-        "dev_l_pct", "dev_r_pct", "ruler", "ruler_lateral_cm", "q18_limit", "q18_pass", "note"]
+        "dev_l_pct", "dev_r_pct", "ruler", "ruler_lateral_cm", "q18_limit", "q18_pass", "note", "data"]
+COLOR_STEPS = [("red", "giấy đỏ"), ("green", "giấy xanh lá"), ("blue", "giấy xanh dương"), ("floor", "nền sa bàn (trắng)"),
+               ("line", "vạch đen")]
 
 
 def say(s=""):
@@ -75,9 +81,17 @@ def fmt(v):
     return str(v)
 
 
+def fmt4(v):
+    # vibration numbers (0.0061 g) need 4 decimals
+    if isinstance(v, float):
+        return ("%.4f" % v).rstrip("0").rstrip(".")
+    return str(v)
+
+
 class Bench:
-    def __init__(self, link, writer, fh, battery):
+    def __init__(self, link, writer, fh, battery, robot=""):
         self.link = link
+        self.robot = robot
         self.w = writer
         self.fh = fh
         self.battery = battery
@@ -96,7 +110,8 @@ class Bench:
 
     def write(self, section, test, rep, command, d, ruler=None, lateral=None, limit="", ok=None, note=""):
         row = {
-            "time": time.strftime("%Y-%m-%d %H:%M:%S"), "battery_label": self.battery, "battery_v": fmt(self.bat_v),
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"), "robot": self.robot, "battery_label": self.battery,
+            "battery_v": fmt(self.bat_v),
             "section": section, "test": test, "rep": rep, "command": command,
             "robot_result": d.get("result", ""), "robot_ms": fmt(d.get("ms")), "robot_dist_cm": fmt(d.get("dist")),
             "robot_angle_deg": fmt(d.get("angle")), "wheel_l_deg": fmt(d.get("wl")), "wheel_r_deg": fmt(d.get("wr")),
@@ -104,6 +119,7 @@ class Bench:
             "dev_l_pct": fmt(d.get("dev_l")), "dev_r_pct": fmt(d.get("dev_r")), "ruler": fmt(ruler),
             "ruler_lateral_cm": fmt(lateral), "q18_limit": limit,
             "q18_pass": "" if ok is None else ("dat" if ok else "KHONG DAT"), "note": note,
+            "data": " ".join("%s=%s" % (k, fmt4(v)) for k, v in d.items() if k not in DATA_SKIP),
         }
         self.w.writerow(row)
         self.fh.flush()
@@ -227,26 +243,118 @@ class Bench:
             await ask("    Enter khi robot đã đứng yên: ")
             await self.cmd("setup", 20)
 
+    # ---------------------------------------------------------------- step 2 (docs/step2-sensors.md)
+
+    async def grip(self):
+        say("\n=== Càng kẹp M4 tự dừng khi bị ghì (Q8, Q9: ngưỡng rung tạm 0,009 g, 2 cửa sổ 100 ms, tối đa 3,5 giây) ===")
+        say("Robot đứng yên trên sàn, không chạm vào robot trong lúc càng chạy (tay chạm làm rung, sai số đo).")
+        steps = [("open", "mở", "Càng có mở hết không"), ("close", "đóng", "Càng có khép hết không"),
+                 ("open", "mở", "Càng có mở hết không"), ("open", "mở lần nữa (đang mở: chỉ siết một nhịp)", "Càng có đứng yên, chỉ siết nhẹ không"),
+                 ("close", "đóng", "Càng có khép hết không"), ("close", "đóng lần nữa (đang khép: chỉ siết một nhịp)", "Càng có chỉ siết nhẹ không")]
+        for rep, (act, vi, q) in enumerate(steps, 1):
+            if not await wait_enter("Càng: %s (bước %d/%d)." % (vi, rep, len(steps))):
+                continue
+            c = "grip " + act
+            d = await self.cmd(c, 20)
+            say("    robot: %s sau %s ms; rung khi chạy %s..%s g (giữa %s), 2 cửa sổ cuối %s g" % (
+                d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_run_min")), fmt(d.get("vib_run_max")),
+                fmt(d.get("vib_run_med")), fmt(d.get("vib_end"))))
+            note = await ask("    %s? (Enter nếu đúng, ghi chú nếu không): " % q)
+            want = ("nudge",) if "lần nữa" in vi else ("gripped",)
+            ok = d.get("result") in want and not note
+            self.write("grip", "grip_%s" % act, rep, c, d, None, None, "kết quả %s, người xem thấy đúng" % "/".join(want), ok, note)
+        if await wait_enter("Kẹp vật: mở càng, đặt một vật nhỏ (hộp giấy, khối gỗ) giữa hai càng, rồi đóng."):
+            await self.cmd("grip open", 20)
+            await ask("    Đặt vật giữa hai càng rồi Enter: ")
+            c = "grip close"
+            d = await self.cmd(c, 20)
+            say("    robot: %s sau %s ms, 2 cửa sổ cuối %s g" % (d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_end"))))
+            note = await ask("    Càng có giữ chặt vật và tự tắt (hết tiếng kêu) không? (Enter nếu có, ghi chú nếu không): ")
+            ok = d.get("result") == "gripped" and not note
+            self.write("grip", "grip_object", 1, c, d, None, None, "giữ vật, tự tắt", ok, note)
+        say("    Q17: đo phần càng trên ít nhất 2 robot (cột robot trong CSV ghi tên BLE).")
+
+    async def sonar(self):
+        say("\n=== Siêu âm: tự dò chân, đo vật cách 10, 30, 50 cm (Q11; Q18 chưa đặt mức, chỉ ghi lại) ===")
+        if await wait_enter("Dò chân siêu âm từ đầu (bỏ qua cặp chân đã lưu). Không cần đặt vật."):
+            c = "sonar probe"
+            d = await self.cmd(c, 20)
+            say("    robot: chân Trig/Echo %s, dò %s ms (thử %s)" % (d.get("pins"), fmt(d.get("probe_ms")), d.get("log")))
+            ok = d.get("pins") not in (None, "none")
+            self.write("sonar", "sonar_probe", 1, c, d, None, None, "tìm thấy chân", ok)
+        for cm in (10, 30, 50):
+            if not await wait_enter("Đặt vật phẳng (hộp, quyển sách dựng đứng) vuông góc với hướng robot, mặt vật cách mặt "
+                                    "cảm biến siêu âm %d cm." % cm):
+                continue
+            c = "sonar read 5"
+            d = await self.cmd(c, 20)
+            say("    robot: %s cm (5 lần: %s..%s, hỏng %s)" % (fmt(d.get("cm")), fmt(d.get("min")), fmt(d.get("max")), fmt(d.get("bad"))))
+            ruler = await ask_number("Khoảng cách thật đo bằng thước, mặt cảm biến tới vật (cm, Enter nếu đúng %d)" % cm)
+            if ruler is None:
+                ruler = float(cm)
+            self.write("sonar", "sonar_%d" % cm, 1, c, d, ruler, None, "", None)
+
+    async def color(self):
+        say("\n=== Màu: học đỏ, xanh lá, xanh dương, nền, vạch rồi kiểm lại (Q12; ngưỡng so màu mặc định) ===")
+        say("Đèn trắng của cảm biến line tự bật. Đặt robot để cảm biến màu (dưới thân, cạnh hàng mắt line) nằm giữa mảnh màu.")
+        for name, vi in COLOR_STEPS:
+            if not await wait_enter("Học màu: đặt cảm biến màu lên %s." % vi):
+                continue
+            c = "color learn " + name
+            d = await self.cmd(c, 10)
+            say("    robot: R/G/B %s, tỉ lệ %s, tổng %s, gần màu có sẵn: %s" % (d.get("rgb"), d.get("chroma"), fmt(d.get("sum")), d.get("builtin")))
+            self.write("color", "color_learn_%s" % name, 1, c, d, None, None, "", None)
+        say("Kiểm lại: đặt lần lượt lên từng màu, robot so với các màu vừa học và với 3 màu có sẵn.")
+        for name, vi in COLOR_STEPS:
+            if not await wait_enter("Kiểm màu: đặt cảm biến màu lên %s (lệch chỗ cũ một chút)." % vi):
+                continue
+            c = "color check"
+            d = await self.cmd(c, 10)
+            want_rgb = name if name in ("red", "green", "blue") else "none"
+            say("    robot: khớp màu đã học: %s; khớp màu có sẵn: %s (mong đợi %s và %s)" % (d.get("match"), d.get("rgb_match"), name, want_rgb))
+            ok = d.get("match") == name and d.get("rgb_match") == want_rgb
+            self.write("color", "color_check_%s" % name, 1, c, d, None, None, "chỉ khớp đúng màu", ok)
+
+    async def line(self):
+        say("\n=== Line 5 mắt: đọc từng mắt trên nền và trên vạch, đèn trắng tắt và bật (Q10; ngưỡng analog 3000) ===")
+        for where, vi, want in (("floor", "cả 5 mắt nằm trên nền trắng", "0/0/0/0/0"),
+                                ("line", "cả 5 mắt nằm trên vạch đen (đặt robot ngang vạch)", "1/1/1/1/1")):
+            if not await wait_enter("Line: đặt robot để %s." % vi):
+                continue
+            for led in (0, 1):
+                c = "line led %d" % led
+                d = await self.cmd(c, 10)
+                say("    robot (đèn trắng %s): số đo %s, thấy vạch %s (mong đợi %s)" % (
+                    "bật" if led else "tắt", d.get("raw"), d.get("dig"), want))
+                ok = d.get("dig") == want
+                self.write("line", "line_%s_led%d" % (where, led), 1, c, d, None, None, "đúng cả 5 mắt", ok)
+        note = await ask("    Ghi chú về sàn, vạch (loại giấy, băng dính; Enter nếu không): ")
+        if note:
+            self.write("line", "line_note", 1, "", {}, None, None, "", None, note)
+
 
 async def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--battery", choices=["full", "low"], help="full: pin đầy khoảng 8 V; low: pin yếu khoảng 6,8 V")
-    ap.add_argument("--only", help="các phần, cách nhau dấu phẩy: " + ",".join(SECTIONS))
+    ap.add_argument("--step", type=int, choices=[1, 2], default=1, help="1: chuyển động (mặc định); 2: càng, siêu âm, màu, line")
+    ap.add_argument("--only", help="các phần, cách nhau dấu phẩy: " + ",".join(SECTIONS + SECTIONS2))
     ap.add_argument("--name", default="ohstem", help="tên BLE của robot bắt đầu bằng (mặc định ohstem)")
     ap.add_argument("--address", help="địa chỉ BLE, nếu không muốn quét")
     ap.add_argument("--no-load", action="store_true", help="không nạp lại (robot đang chạy bench)")
     ap.add_argument("--out", default=os.path.join(ROOT, "results"))
     a = ap.parse_args(argv)
-    sections = SECTIONS if not a.only else [s.strip() for s in a.only.split(",") if s.strip()]
+    default = SECTIONS2 if a.step == 2 else SECTIONS
+    sections = default if not a.only else [s.strip() for s in a.only.split(",") if s.strip()]
     for s in sections:
-        if s not in SECTIONS:
+        if s not in SECTIONS + SECTIONS2:
             ap.error("phần không có: %s" % s)
     battery = a.battery
     if not battery:
         k = (await ask("Pin đang đầy (khoảng 8 V) hay yếu (khoảng 6,8 V)? Gõ d hoặc y: ")).lower()
         battery = "low" if k.startswith("y") else "full"
     os.makedirs(a.out, exist_ok=True)
-    path = os.path.join(a.out, "q17_%s_%s.csv" % (time.strftime("%Y%m%d_%H%M%S"), battery))
+    step2 = all(s in SECTIONS2 for s in sections)
+    path = os.path.join(a.out, "q17%s_%s_%s.csv" % ("s2" if step2 else "", time.strftime("%Y%m%d_%H%M%S"), battery))
     say("Bật robot, để gần máy (dưới 3 m), đóng app OhStem nếu đang nối với robot.")
     try:
         client, link, dev = await vbot_link.connect(a.name, a.address)
@@ -256,7 +364,7 @@ async def main(argv):
     fh = open(path, "w", newline="", encoding="utf-8-sig")  # utf-8-sig: Excel trên Windows đọc đúng tiếng Việt
     w = csv.DictWriter(fh, fieldnames=COLS)
     w.writeheader()
-    b = Bench(link, w, fh, battery)
+    b = Bench(link, w, fh, battery, getattr(dev, "name", "") or "")
     try:
         if not a.no_load:
             say("Nạp lõi chuyển động vào RAM robot (không ghi main.py; tắt robot là mất)...")
@@ -295,7 +403,7 @@ async def main(argv):
     n_bad = sum(1 for r in b.rows if r["q18_pass"] == "KHONG DAT")
     say("Đã ghi %d dòng vào %s (Q18: %d đạt, %d không đạt, còn lại chưa có số đo)." % (len(b.rows), path, n_ok, n_bad))
     if battery == "full":
-        say("Lần sau, khi pin còn khoảng 6,8 V, chạy lại: python tools/run_tests.py --battery low")
+        say("Lần sau, khi pin còn khoảng 6,8 V, chạy lại với --battery low (thêm --step 2 cho phần càng).")
     return 0
 
 
