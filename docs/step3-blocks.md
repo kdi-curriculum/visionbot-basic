@@ -82,7 +82,15 @@ nice -n 10 python3 tests/sim_blocks.py
 - **`tests/sim_blocks.py`:** chạy chương trình sinh ra trên mô phỏng bước 1 và 2: khởi tạo, đi 30 cm (in 30,1), quay, chạy, dừng, mở rồi đóng càng, học màu đỏ rồi so (đúng), màu có sẵn đỏ (đúng), line S2 S3 và vật dưới 30 cm (đúng), lùi tới khi vật cách hơn 40 cm thì dừng (dừng ở 9,4 cm, vật ở 50 cm tính từ chỗ xuất phát). Chạy hết, động cơ tắt, đèn trắng bật.
 - **Bước 1 và 2 vẫn đạt:** `tests/sim_motion.py` 19/19, `tests/sim_sensors.py` 20/20, `tests/sim_bench.py`.
 
-Chưa kiểm: khối hiện ra thế nào trong app OhStem (màu, icon data URI, chữ dài), app có chép đúng 4 file Python lên robot không, khung chương trình thật của OhStem quanh mã sinh ra.
+**Thử trong app.ohstem.vn (21/12/2026, trình duyệt, không nối robot):**
+
+- App không nhận link nhánh (`.../tree/feat/blocks`): app chỉ đọc `raw.githubusercontent.com/.../main/config.json`, rồi thử GitHub API cũng ở nhánh mặc định, nên báo "Không thể tìm thấy mục mở rộng".
+- Cài bằng nút **Tải lên file zip** thì được: zip gồm các file của extension ở gốc (`git archive --format=zip -o visionbot-basic.zip HEAD config.json definition.js toolbox.xml languages poster.png vbot.py vbot_sensors.py vbot_mdv2.py vbot_imu.py`). App hỏi "Tải thư viện ... (thiết bị cần được kết nối)", tức app chép các file trong `libs` lên robot khi có robot nối.
+- Nhóm VISION BOT hiện đủ 18 khối, 5 nhãn mục, icon data URI hiện ở đầu mỗi khối, giá trị mẫu 50, 30, 90, 2 đúng. App dùng Blockly 8.0.1.
+- Dựng chương trình dưới "khi Yolo UNO khởi động" rồi lấy Python app sinh ra: lưu ở [`tests/ohstem_program.py`](../tests/ohstem_program.py). Khung thật của app là `async def setup()` + `async def main()` + `run_loop(main())`, có `from yolo_uno import *`. `mpy-cross` dịch được; `python3 tests/sim_blocks.py --ohstem` chạy được trên mô phỏng (đi 30 cm, quay, đóng càng, đi tới khi siêu âm dưới 20 cm thì dừng ở 41,6 cm, học màu rồi so).
+- Vòng "lặp lại cho đến khi" trong app sinh `await asleep_ms(25)`: bản ghi đè nạp sau cùng thắng, ở đây là của Thuận vì cài cả hai extension; kết quả tương đương.
+- **Còn lỗi nhỏ:** ô nhóm VISION BOT trong danh sách nhóm không có icon robot (khối vẫn có icon). Thêm `id="vbot"` vào `<category>` chưa sửa được. Có thể do app chỉ gắn icon cho extension cài từ GitHub, hay do trùng tên với nhóm VISION BOT của Thuận; kiểm lại sau khi merge vào `main` và cài bằng link.
+- Cài chung với extension của Thuận thì danh sách có hai nhóm cùng tên VISION BOT (của Thuận màu xanh đậm `#143894`, của thư viện này màu xanh mòng két), dễ nhầm. Đổi tên nhóm là đổi thứ HS thấy, chờ Thắng chốt.
 
 ## Thử trên robot
 
@@ -90,8 +98,8 @@ Chưa kiểm: khối hiện ra thế nào trong app OhStem (màu, icon data URI,
 
 App tìm extension theo link repo; link dẫn tới nhánh `main`, còn khối đang ở nhánh `feat/blocks`. Thử theo thứ tự:
 
-1. Dán link nhánh vào ô tìm của MỞ RỘNG: `https://github.com/kdi-curriculum/visionbot-basic/tree/feat/blocks`. Thấy nhóm VISION BOT màu xanh mòng két có khối "khởi tạo Vision Bot" là được.
-2. Nếu app không nhận link nhánh: tạm đổi nhánh mặc định của repo sang `feat/blocks`, thử xong thì đổi lại:
+1. Cách đã thử được: MỞ RỘNG → **Tải lên file zip**, chọn zip tạo bằng lệnh `git archive` ở mục Kiểm (zip mới nhất: `/dev/shm/visionbot-basic.zip` trên máy chủ). Link nhánh (`.../tree/feat/blocks`) app không nhận.
+2. Hoặc tạm đổi nhánh mặc định của repo sang `feat/blocks`, thử xong thì đổi lại:
    ```bash
    gh repo edit kdi-curriculum/visionbot-basic --default-branch feat/blocks   # thử
    gh repo edit kdi-curriculum/visionbot-basic --default-branch main          # xong thì trả lại

@@ -1,5 +1,5 @@
 <xml xmlns="https://developers.google.com/blockly/xml" id="toolbox" style="display: none">
-  <category name="VISION BOT" colour="#0f7b6c" icon="robot">
+  <category id="vbot" name="VISION BOT" colour="#0f7b6c" icon="robot">
     <block type="vbot_setup"></block>
     <sep gap="30"></sep>
     <label text="Di chuyển" web-class="blockLabelStyle"></label>
