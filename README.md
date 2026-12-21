@@ -18,6 +18,6 @@ Thiết kế đã chốt: `docs/decisions.md`.
 4. Nhóm **VISION BOT** (màu xanh mòng két) hiện trong danh sách khối. Kéo khối "khởi tạo Vision Bot bánh trái E1 bánh phải E2" lên đầu chương trình.
 5. Khi nạp chương trình, app chép các file Python trong mục `libs` của `config.json` (`vbot.py`, `vbot_sensors.py`, `vbot_mdv2.py`, `vbot_imu.py`) vào robot, như với extension Rover.
 
-Link repo dẫn tới nhánh mặc định (`main`); chưa kiểm app có đọc được link của nhánh khác không. Khi thư viện còn ở nhánh chưa merge, cách thử trước khi merge ở `docs/step3-blocks.md`, mục "Thử trên robot".
+App chỉ đọc nhánh mặc định (`main`), không nhận link nhánh khác (đã thử 21/12). Muốn thử một nhánh chưa merge thì đóng gói zip rồi dùng nút **Tải lên file zip** trong MỞ RỘNG, cách làm ở `docs/step3-blocks.md`, mục "Thử trên robot".
 
 Cài chung với extension VISION BOT của Thuận (`rnd-kdi/visionbot_espcam`) được: tên file Python, tên khối và đối tượng (`robot`) khác nhau. Hai nhóm khối cùng tên VISION BOT; nhóm của thư viện này có màu xanh mòng két và khối "khởi tạo Vision Bot" ở trên cùng. Không dùng khối của hai extension trong cùng một chương trình vì cả hai cùng điều khiển hai bánh.

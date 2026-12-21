@@ -59,7 +59,7 @@ Khối có điểm kết thúc và khối chạy mãi sinh `await`, nên chạy 
 
 ### Vòng lặp lại phải nhường quyền
 
-Cả chương trình chạy trên một vòng `asyncio`. Vòng "lặp lại cho đến khi cảm biến khoảng cách < 20 cm" thân rỗng (hay chỉ đọc cảm biến) không có `await`, nên task điều khiển bánh của khối "di chuyển … tốc độ" không được chạy: bánh giữ mức điện cuối cùng, không còn bám tốc độ, khối "dừng" trong sự kiện nút BOOT cũng không chạy được. Thuận gặp đúng lỗi này và ghi đè khối đó ở cuối `visionbot_espcam/definition.js`; extension này làm giống vậy (25 ms, như Thuận). Cài cả hai extension thì bản nạp sau thắng, hai bản cùng thêm nhường quyền nên kết quả như nhau. Ghi đè này đổi Python sinh ra của một khối lõi, nhưng không đổi tên khối, số khối hay ô nhập.
+Cả chương trình chạy trên một vòng `asyncio`. Vòng "lặp lại cho đến khi cảm biến khoảng cách < 20 cm" thân rỗng (hay chỉ đọc cảm biến) không có `await`, nên task điều khiển bánh của khối "di chuyển … tốc độ" không được chạy: bánh giữ mức điện cuối cùng, không còn bám tốc độ, khối "dừng" trong sự kiện nút BOOT cũng không chạy được. Thuận gặp đúng lỗi này và ghi đè khối đó ở cuối `visionbot_espcam/definition.js`; extension này làm giống vậy (25 ms, như Thuận). Cài cả hai extension thì bản nạp sau thắng, hai bản cùng thêm nhường quyền nên kết quả như nhau. Ghi đè này đổi Python sinh ra của một khối lõi, nhưng không đổi tên khối, số khối hay ô nhập. Các vòng "lặp lại N lần", "đếm từ … tới" không được ghi đè: thân chỉ đọc cảm biến thì vẫn chặn task bánh trong lúc chạy, nhưng vòng tự kết thúc.
 
 ## Lệch so với `docs/decisions.md`
 
@@ -80,7 +80,7 @@ nice -n 10 python3 tests/sim_blocks.py
 - **`node --check`:** 4 file JS đạt.
 - **`tests/blocks_test.js`** (Blockly 9.3.3 và 12.5.1, 14 mục đều đạt): bảng icon khớp `images/`; mọi file trong `config.json` có thật; mọi khoá chữ có ở cả `vi.js` và `en.js`; toolbox đúng 18 khối, đúng 5 nhãn theo thứ tự, khối khởi tạo trên cùng; mỗi khối trong toolbox (kèm giá trị mẫu) dựng được; mỗi khối có icon đầu câu và tooltip một dòng; chương trình mẫu dùng đủ 18 khối và một vòng "lặp lại cho đến khi" sinh đúng các dòng Python mong đợi, một dòng import; `mpy-cross` 1.26.1 dịch được chương trình sinh ra (gói trong `async def main()` vì OhStem chạy chương trình trong vòng `asyncio`).
 - **`tests/sim_blocks.py`:** chạy chương trình sinh ra trên mô phỏng bước 1 và 2: khởi tạo, đi 30 cm (in 30,1), quay, chạy, dừng, mở rồi đóng càng, học màu đỏ rồi so (đúng), màu có sẵn đỏ (đúng), line S2 S3 và vật dưới 30 cm (đúng), lùi tới khi vật cách hơn 40 cm thì dừng (dừng ở 9,4 cm, vật ở 50 cm tính từ chỗ xuất phát). Chạy hết, động cơ tắt, đèn trắng bật.
-- **Bước 1 và 2 vẫn đạt:** `tests/sim_motion.py` 19/19, `tests/sim_sensors.py` 20/20, `tests/sim_bench.py`.
+- **Bước 1 và 2 vẫn đạt:** `tests/sim_motion.py` 22/22, `tests/sim_sensors.py` 22/22, `tests/sim_bench.py`.
 
 **Thử trong app.ohstem.vn (21/12/2026, trình duyệt, không nối robot):**
 

@@ -179,7 +179,6 @@ class Sonar:
         self._probed = False
         self._last = None       # ms of the last ping
         self._last_cm = NO_READING
-        self._cm_t = None       # ms of the last distance_cm() reading (cache)
         self._warned = False
         self._trig = None
         self._echo = None
@@ -222,6 +221,8 @@ class Sonar:
         good = 0
         for _ in range(tries):
             us = self._ping_us(trig, echo)
+            v = us / US_PER_CM
+            self._last_cm = round(v, 1) if 2 <= v <= 400 else NO_READING  # first reading comes from the probe
             if us >= 100:
                 good += 1
             elif us == -1:
@@ -268,6 +269,7 @@ class Sonar:
             tp.value(1)
             time.sleep_us(10)
             tp.value(0)
+            pins[t] = Pin(t, Pin.IN, Pin.PULL_DOWN)  # trig candidate back to input right after the pulse
             t0 = time.ticks_us()
             rose = None
             while time.ticks_diff(time.ticks_us(), t0) < 8000 and rose is None:
@@ -275,7 +277,6 @@ class Sonar:
                     if n not in high0 and p.value():
                         rose = n
                         break
-            pins[t] = Pin(t, Pin.IN, Pin.PULL_DOWN)
             if rose is not None:
                 self._last = time.ticks_ms()  # a sensor answered: let its echo die out before the next ping
                 self.probe_log += ' %d>%d' % (t, rose)
@@ -296,7 +297,12 @@ class Sonar:
         order = []
         saved = load_config().get('sonar') if use_saved else None
         if isinstance(saved, list) and len(saved) == 2:
-            order.append((int(saved[0]), int(saved[1])))
+            try:
+                pr = (int(saved[0]), int(saved[1]))
+                if pr[0] in SCAN_PINS and pr[1] in SCAN_PINS and pr[0] != pr[1]:
+                    order.append(pr)
+            except (TypeError, ValueError):
+                pass
         for pr in ((D7, D8), (D8, D7)):
             if pr not in order:
                 order.append(pr)
@@ -304,13 +310,19 @@ class Sonar:
             self.probe_log += ' %d/%d' % (t, e)
             if self._try_pair(t, e):
                 break
-        if self.pins is None:
+        # The scan of the other free pins drives each of them for a few us and leaves them as inputs: it runs
+        # once, then "not found" is saved ([]) and later runs only try D7/D8 and D8/D7 (bench "sonar probe"
+        # scans again).
+        if self.pins is None and saved != []:
             self._scan()
         self.probe_ms = time.ticks_diff(time.ticks_ms(), t0)
         if self.pins is None:
             if not self._warned:
                 self._warned = True
-                _say('không thấy cảm biến khoảng cách (đã thử D7/D8, D8/D7 và các chân trống), khối trả về 999')
+                _say('không thấy cảm biến khoảng cách (đã thử D7/D8, D8/D7%s), khối trả về 999' %
+                     ('' if saved == [] else ' và các chân trống'))
+            if saved != []:
+                save_config('sonar', [])
             return None
         if saved != list(self.pins):
             save_config('sonar', list(self.pins))
@@ -322,20 +334,19 @@ class Sonar:
             self.probe()
         if self.pins is None:
             return NO_READING
-        if self._cm_t is not None and time.ticks_diff(time.ticks_ms(), self._cm_t) < 30:
+        # Never wait inside the student's loop: until the previous echo has died out (GAP_MS), give the last
+        # reading again. One ping then blocks for the echo only (at most 25 ms with nothing in range).
+        if self._last is not None and time.ticks_diff(time.ticks_ms(), self._last) < GAP_MS:
             return self._last_cm
         cm = NO_READING
-        for _ in range(2):
-            us = self._ping_us(self._trig, self._echo)
-            if us > 0:
-                v = us / US_PER_CM
-                if 2 <= v <= 400:
-                    cm = round(v, 1)
-                break
-            if us != -3:
-                break
+        us = self._ping_us(self._trig, self._echo)
+        if us > 0:
+            v = us / US_PER_CM
+            if 2 <= v <= 400:
+                cm = round(v, 1)
+        elif us == -3:
+            return self._last_cm  # echo line still high from the previous ping: try again next call
         self._last_cm = cm
-        self._cm_t = time.ticks_ms()
         return cm
 
 
@@ -404,6 +415,7 @@ class ColorSensor:
         self._warned = False
         self._said = []
         self._samples = []
+        self._sample_t = 0
         self._task = None
         self._buf = bytearray(2)
 
@@ -427,10 +439,8 @@ class ColorSensor:
         if self.line is not None and not self.line.set_led(True):
             _say('không bật được đèn trắng của cảm biến line, màu đọc có thể sai')
         self._samples = []
-        time.sleep_ms(100)          # LED on and two integration periods
-        for _ in range(3):
-            self._sample()
-            time.sleep_ms(45)
+        time.sleep_ms(85)           # LED on, then two 40 ms integration periods: the first reading is valid
+        self._sample()
         self._start_task()
         return True
 
@@ -459,6 +469,7 @@ class ColorSensor:
             c = (self._read16(_R_RED), self._read16(_R_RED + 1), self._read16(_R_RED + 2))
         except OSError:
             return  # shared bus hiccup: keep the old samples
+        self._sample_t = time.ticks_ms()
         self._samples.append(c)
         if len(self._samples) > 4:
             self._samples.pop(0)
@@ -467,6 +478,9 @@ class ColorSensor:
         # (R, G, B) raw, average of the last 4 samples (~180 ms); (0, 0, 0) when the sensor is missing
         if not self.ok and not self._init():
             return (0, 0, 0)
+        if self._task is not None and time.ticks_diff(time.ticks_ms(), self._sample_t) > 500:
+            self._task = None       # the program was restarted and the old task is gone: start a new one
+            self._start_task()
         if self._task is None:
             self._sample()
         s = self._samples
