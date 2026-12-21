@@ -351,7 +351,7 @@ class Bench:
             say("    robot: %s, gyro_ok=%s (mong đợi 0), góc ước theo encoder %.1f độ" % (
                 d.get("result"), fmt(d.get("gyro")), d.get("angle", 0)))
             ruler = await self.measure("Góc đo bằng thước đo góc (độ)", self.cam_turn("right", 90))
-            note = await ask("    Robot có in 'VisionBot: cảm biến góc hỏng (...)' không? (Enter nếu có, ghi chú nếu không): ")
+            note = await ask("    Robot có in 'VisionBot: cảm biến góc hỏng (...)' (kiểu weak: 'cảm biến góc lệch xa ...') không? (Enter nếu có, ghi chú nếu không): ")
             ok = d.get("gyro") == 0 and d.get("ok") == 1
             self.write("fault", "fault_%s" % kind, 1, c, d, ruler, None, "chuyển sang encoder, in cảnh báo", ok, note)
             await self.cmd("fault none", 10)

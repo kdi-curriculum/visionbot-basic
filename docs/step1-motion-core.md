@@ -62,11 +62,11 @@ robot.reset_distance_angle()
 
 **Thang tốc độ.** Tốc độ 100 = 200 RPM bánh = 1.200 độ bánh/giây ≈ 68 cm/giây (bánh 65 mm). Tốc độ kẹp 0..100; lệnh có hướng lấy trị tuyệt đối; `set_wheels` kẹp -100..100.
 
-**Đi thẳng (Q3).** Hai bánh bám chung một tiến độ (tăng tốc, giảm tốc theo căn bậc hai quãng còn lại), encoder đo quãng đường. Gyro giữ hướng: lệch hướng cộng một độ lệch vị trí ngược nhau vào tham chiếu hai bánh (P 1, I 2 độ bánh mỗi độ robot). Tới đích thì phanh 150 ms rồi nhả (Q14).
+**Đi thẳng (Q3).** Hai bánh bám chung một tiến độ (tăng tốc, giảm tốc theo căn bậc hai quãng còn lại), encoder đo quãng đường. Gyro giữ hướng: lệch hướng cộng một độ lệch vị trí ngược nhau vào tham chiếu hai bánh (P 1, I 3 độ bánh mỗi độ robot, tích phân tối đa 30 độ × giây, độ lệch tối đa 60 độ bánh; trước 22/12 là I 2, tích phân 5, độ lệch 30). Tới đích thì phanh 150 ms rồi nhả (Q14). Sửa 22/12 vì robot 21/12 lùi 20 cm tốc độ 10 xoay trái 10 độ, trong khi hai bánh đã lái phải tương đương 10 độ: thân xe trượt khoảng 1 độ mỗi cm khi lùi, tích phân cũ bị chặn ở 10 độ bánh nên không kéo lại được.
 
 **Quay tại chỗ (Q3).** Ba pha, nền là `quay()` của `main_ble.py` đo ngày 14/10:
 
-1. Hai bánh bám tham chiếu ngược chiều; tốc quay lệnh giảm theo góc còn lại đo bằng gyro (`sqrt(2 × 250 × góc còn lại)`), nên tốc độ 100 vẫn chậm lại gần đích (Q15). Gyro thấy robot quay nhanh hơn lệnh quá 15 độ/giây thì ngắt điện, thả trôi (lỗi lố 14/10).
+1. Hai bánh bám tham chiếu ngược chiều, chung một tiến độ (từ 22/12): bánh nhanh chờ khi bánh kia tụt quá `turn_sync` (20 độ bánh), để robot quay quanh giữa trục. Robot 21/12 quay 180 độ thì bánh quay lùi chỉ đi được một nửa bánh quay tới (519 so với -245 độ), trục bánh trôi 4 đến 8 cm. Tốc quay lệnh giảm theo góc còn lại đo bằng gyro (`sqrt(2 × 250 × góc còn lại)`), nên tốc độ 100 vẫn chậm lại gần đích (Q15). Gyro thấy robot quay nhanh hơn lệnh quá 15 độ/giây thì ngắt điện, thả trôi (lỗi lố 14/10).
 2. Phanh sớm khi góc còn lại nhỏ hơn tốc quay × `lead` (bắt đầu 0,06 giây, tự học sau mỗi lần), chờ robot đứng yên.
 3. Chốt: xung ngắn 35% dài 30 ms + 15 ms mỗi độ sai (tối đa 150 ms), theo chiều còn thiếu, tới khi sai dưới 1 độ, tối đa 8 xung. Xung không nhích được thì tăng 5%; nhích quá đích thì xung ngắn lại một nửa.
 
@@ -74,7 +74,11 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 
 **Hướng mục tiêu nối tiếp.** Các lệnh chính xác (đi N cm, quay N độ, đi N giây theo hướng tới/lùi) nối tiếp nhau theo hướng đã lệnh, không theo hướng đo được, nên sai số không cộng dồn: đi vuông 4 cạnh về đúng hướng ban đầu. Lệnh bị cắt, lệnh quay theo giây, `set_wheels`, `move` quay, hoặc robot lệch quá 15 độ so với hướng lệnh (bị nhấc lên, bị xoay tay) thì lấy hướng hiện tại làm mốc mới.
 
-**Cảm biến góc hỏng (Q3).** Coi là hỏng khi: 10 lần đọc I2C lỗi liên tiếp; 100 lần đọc liền nhau giống hệt; 3 lần nhảy (trên 800 độ/giây, hay đổi quá 400 độ/giây giữa hai lần đọc); khi quay, encoder ước đã quay trên 45 độ mà gyro dưới 30% số đó, hay gyro quá 2,5 lần + 30 độ; khi đi thẳng, hướng gyro lệch hướng tính từ encoder quá 25 độ. Khi đó in `VisionBot: cảm biến góc hỏng (lí do), từ giờ quay theo encoder (bù trượt x)`, lệnh quay đang chạy làm tiếp phần còn lại bằng encoder, góc đọc ra tính từ hiệu hai bánh chia `turn_ratio`. Trạng thái hỏng giữ tới lần `setup()` sau.
+**Cảm biến góc hỏng (Q3).** Coi là hỏng khi: 10 lần đọc I2C lỗi liên tiếp; 100 lần đọc liền nhau giống hệt; 3 lần nhảy (trên 800 độ/giây, hay đổi quá 400 độ/giây giữa hai lần đọc); khi quay, encoder ước đã quay trên 45 độ mà gyro dưới 30% số đó, hay gyro quá 2,5 lần + 30 độ. Khi đó in `VisionBot: cảm biến góc hỏng (lí do), từ giờ quay theo encoder (bù trượt x)`, lệnh quay đang chạy làm tiếp phần còn lại bằng encoder, góc đọc ra tính từ hiệu hai bánh chia `turn_ratio`. Trạng thái hỏng giữ tới lần `setup()` sau.
+
+  Sửa 22/12 (robot 21/12 báo nhầm khi càng quẹt hộp lúc quay và khi lùi va vào vật): bánh trượt không phải gyro hỏng. Đi thẳng thì luôn tin gyro, bỏ phép so với encoder (trước đây lệch 25 độ là tắt gyro). Khi quay mà gyro lệch xa encoder: nếu 20 lần đọc gần nhất giống hệt hay đã có lần nhảy thì vẫn là hỏng hẳn như trên; còn lại là lỗi mềm: in `VisionBot: cảm biến góc lệch xa góc tính từ encoder (bánh trượt, va chạm hay cảm biến hỏng): lệnh này quay theo encoder ..., lệnh sau dùng lại cảm biến góc`, lệnh này làm nốt bằng encoder, lệnh sau dùng lại gyro. Kiểu giả hỏng `weak` vì vậy bị phát hiện lại ở mỗi lần quay.
+
+**Hiệu chỉnh gyro.** `gyro_scale` (mặc định 1) nhân vào tốc quay đọc được. Camera 21/12: robot quay nhiều hơn số gyro 0,75 đến 1,5% (360 độ lố 2,7 độ); thử `set gyro_scale 1.0075` đến `1.01` rồi đo lại bằng camera.
 
 **Bánh bị chặn (Q3).** Bánh tụt sau tham chiếu từ 15 độ mà 2 giây không quay thêm 5 độ: phanh, nhả, in `VisionBot: dừng vì bánh trái bị chặn (2.0 giây không quay)`. Mỗi lệnh có điểm kết thúc còn có giới hạn thời gian: gấp đôi thời gian dự tính + 3 giây.
 
@@ -97,7 +101,7 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 | Tốc độ 0, quãng 0 | Trả `True` ngay, không chạy | Tránh lệnh không bao giờ xong |
 | Lệnh bị cắt | Trả `False`, không ném lỗi | Ném lỗi sẽ giết luôn task của HS (vòng lặp mãi mãi) |
 | Đường kính bánh | 65 mm, khoảng cách bánh 116,6 mm | Đo 29/11 (`motion-control.md`). `main_ble.py` dùng 80 mm thì webcam đo ngắn hơn encoder 20 đến 30% (`handoff-2026-10-28.md`), khớp với tỉ lệ 65/80 |
-| Hệ số giữ hướng | P 1, I 2 (độ bánh mỗi độ robot) | `main_ble.py` dùng P 4 không I; trong mô phỏng P 4 dao động ±5 độ vì lệch 1,79 độ bánh đã đủ quay robot 1 độ. Chỉnh lại trên robot bằng `set kh ...` |
+| Hệ số giữ hướng | P 1, I 3 (độ bánh mỗi độ robot; I 2 trước 22/12) | `main_ble.py` dùng P 4 không I; trong mô phỏng P 4 dao động ±5 độ vì lệch 1,79 độ bánh đã đủ quay robot 1 độ. Chỉnh lại trên robot bằng `set kh ...` |
 | Lưu tham số học được | Chưa lưu (`turn_ratio`, `lead` mất khi khởi động lại) | Câu "lưu tham số vào bộ nhớ" để bước sau, khi có số đo nhiều robot |
 | Nạp thử vào RAM | Gộp `vbot_mdv2.py` + `vbot_imu.py` + `vbot.py` + `robot_bench.py` thành một script, bỏ chú thích (48 KB), chạy qua raw REPL | Không ghi file nào lên robot, `main.py` giữ nguyên; tắt robot là mất |
 
@@ -116,7 +120,9 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 | `boost_ki`, `comp_ramp`, `push_back` | 2 %/(độ × giây), 2%, 15 độ | Mô phỏng |
 | `log_ms` | 50 ms | Chu kì mẫu của `robot.log` (lệnh bench `trace`) |
 | `accel`, `decel`, `v_min` | 1.200 độ/giây², 30 độ/giây | Mô phỏng (`main_ble.py`: 1.000/500, 25) |
-| `kh`, `kh_i` | 1, 2 | Mô phỏng |
+| `kh`, `kh_i`, `kh_max`, `kh_i_max` | 1, 3, 60 độ bánh, 30 độ × giây | Mô phỏng; 22/12 nâng I và các giới hạn theo số đo lùi 21/12 (trước: 1, 2, 30, 5) |
+| `turn_sync` | 20 độ bánh | 22/12, phải lớn hơn ngưỡng 15 độ của phát hiện bánh bị chặn |
+| `gyro_scale` | 1 | 22/12, chờ đo bằng camera |
 | `stall_ms` | 2.000 ms | Q3 (thời gian tối đa), giống `fix/motion-control` |
 | `turn_ratio` | 2,6 (tự học) | `main_ble.py` QK 2,5 với bánh 80 mm; đổi sang 65 mm và trượt 1,5 lần |
 | `turn_decel`, `overspeed` | 250 độ/giây², 15 độ/giây | `main_ble.py` (A_HAM, VTH) |

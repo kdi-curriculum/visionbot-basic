@@ -114,9 +114,16 @@ class VisionBot:
             # main_ble.py used P = 4 without I; here a wheel offset of 1.79 deg already turns the robot 1 deg,
             # so P = 4 oscillated in the simulation (+-5 deg). The I term removes the steady offset caused by
             # one wheel being stronger. To be checked on the robot (bench: "set kh 4").
-            'kh': 1.0, 'kh_i': 2.0, 'kh_max': 30.0,
+            # 22/12: kh_i 2 -> 3, kh_max 30 -> 60, integral limit kh_i_max (robot deg x s) 5 -> 30. On the robot (21/12)
+            # back 20 10 turned 10 deg left while the wheels already steered 10 deg right (floor slip, about 1 deg per
+            # cm backing up): the old integral limit (kh_i x 5 = 10 wheel deg) could not pull it back.
+            'kh': 1.0, 'kh_i': 3.0, 'kh_max': 60.0, 'kh_i_max': 30.0,
             'stall_ms': 2000,      # a lagging wheel that does not move for this long is blocked
             # turning in place
+            # gyro reading x gyro_scale = real rate. 21/12 camera: the robot turned 0.75-1.5% more than the gyro said
+            # (360: +2.7 deg); try 1.0075 to 1.01 after a camera check
+            'gyro_scale': 1.0,
+            'turn_sync': 20.0,     # wheel deg: in a turn the faster wheel waits when the other is this far behind
             'turn_ratio': 2.6,     # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
             'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 250.0, 'turn_min_dps': 15.0,
             'overspeed': 15.0,     # deg/s: gyro faster than the command by this much -> coast
@@ -167,6 +174,7 @@ class VisionBot:
         self._still_sum = 0.0
         self._still_sq = 0.0
         self._fault_sim = None
+        self._gyro_soft = False    # gyro off for this command only (it disagreed with the encoders in a turn)
         self._lcg = 12345
         # distance / encoder heading
         self._raw = [0, 0]
@@ -252,6 +260,7 @@ class VisionBot:
     async def _calibrate(self):
         # ~1 s of gyro samples while still; if the robot is moved, start again (max 4 tries).
         self._gyro_ok = False
+        self._gyro_soft = False
         if self._imu is None:
             _say('không thấy cảm biến góc, quay theo encoder (bù trượt %.2f)' % self.p['turn_ratio'])
             return
@@ -318,7 +327,8 @@ class VisionBot:
     def simulate_gyro_fault(self, kind=None):
         # Test hook (Q17): 'frozen' (reading stops changing), 'jumpy' (random spikes),
         # 'weak' (reads 20% of the real rate, i.e. far from the encoder estimate), None (real sensor again).
-        # The fault stays detected until setup() runs again.
+        # 'frozen' and 'jumpy' stay detected until setup() runs again; 'weak' is found again in every turn (soft fault).
+        # Driving straight the gyro is trusted even when the encoders disagree (wheels slip, 22/12).
         self._fault_sim = kind
 
     def _read_gz(self):
@@ -336,9 +346,35 @@ class VisionBot:
         return raw
 
     def _gyro_fault(self, why):
+        self._gyro_soft = False
         if self._gyro_ok:
             self._gyro_ok = False
             _say('cảm biến góc hỏng (%s), từ giờ quay theo encoder (bù trượt %.2f)' % (why, self.p['turn_ratio']))
+
+    def _gyro_mismatch(self):
+        # Gyro and encoders disagree in a turn: a wheel slips (collision, the gripper rubbing a box: 21/12) or the
+        # gyro reads too little. This command finishes on the encoders; the next command uses the gyro again
+        # (soft fault, 22/12). Before 22/12 the gyro stayed off until setup().
+        if self._same >= 20:
+            self._gyro_fault('số đọc không cập nhật')   # a live gyro never reads the same value 20 times in a row
+            return
+        if self._jumps:
+            self._gyro_fault('số đọc nhảy bất thường')
+            return
+        if self._gyro_ok:
+            self._gyro_ok = False
+            self._gyro_soft = True
+            _say('cảm biến góc lệch xa góc tính từ encoder (bánh trượt, va chạm hay cảm biến hỏng): lệnh này quay theo '
+                 'encoder (bù trượt %.2f), lệnh sau dùng lại cảm biến góc' % self.p['turn_ratio'])
+
+    def _gyro_retry(self):
+        # start of a command after a soft fault: trust the gyro again (hard faults stay until setup())
+        if self._gyro_soft and self._imu is not None:
+            self._gyro_soft = False
+            self._gyro_ok = True
+            self._last_raw = None
+            self._same = self._errs = self._jumps = self._good = 0
+            self._imu_t = time.ticks_us()
 
     def _imu_update(self, idle=False):
         now = time.ticks_us()
@@ -364,7 +400,7 @@ class VisionBot:
         else:
             self._same = 0
         self._last_raw = raw
-        rate = -(raw - self._bias) / GYRO_LSB_PER_DPS
+        rate = -(raw - self._bias) / GYRO_LSB_PER_DPS * self.p['gyro_scale']
         if abs(rate) > 800 or (abs(rate - self._rate) > 400 and dt < 0.03):
             self._jumps += 1
             self._good = 0
@@ -457,6 +493,7 @@ class VisionBot:
     # ------------------------------------------------------------------ helpers
 
     def _claim(self):
+        self._gyro_retry()
         if self._moving:
             self._goal = None  # previous command was interrupted: its heading goal is meaningless
         self._gen += 1
@@ -645,7 +682,6 @@ class VisionBot:
         R.sync(now)
         start_l = L.pos
         start_r = R.pos
-        h0 = self._heading
         straight = target is not None or hold
         s = 1 if (vl + vr) >= 0 else -1
         vmax = abs(vl) if straight else 0
@@ -700,12 +736,8 @@ class VisionBot:
                 if hold and self._gyro_ok and reached is None:
                     he = self._goal - self._heading
                     if v > 0:
-                        h_int = _clamp(h_int + he * dt, -5.0, 5.0)
+                        h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                     k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
-                    enc_dh = (pl - pr) / 2 * WHEEL_DIAMETER_MM / WHEEL_TRACK_MM
-                    if abs((self._heading - h0) - enc_dh) > 25:
-                        self._gyro_fault('lệch xa góc tính từ encoder')
-                        k = 0.0
                 lag = max(s * (start_l + s * r + k) - s * L.pos, s * (start_r + s * r - k) - s * R.pos)
                 if target is not None:
                     rem = abs(target) - r
@@ -770,6 +802,7 @@ class VisionBot:
         h0 = self._heading
         w_max = min(p['turn_max_dps'], max(speed * DEG_S_PER_SPEED / p['turn_ratio'], 1.0))
         w_cmd = 0.0
+        rp = 0.0                 # common wheel progress (deg)
         t_us = time.ticks_us()
         t0 = now
         limit = int(3000 + 2000 * deg / w_max + p['nudges'] * 600)
@@ -811,23 +844,29 @@ class VisionBot:
             implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
             turned = abs(self._heading - h0)
             if (implied > 45 and turned < 0.3 * implied) or turned > 2.5 * implied + 30:
-                self._gyro_fault('lệch xa góc tính từ encoder')
+                self._gyro_mismatch()
                 self._heading = h0 + s * implied
                 return 'fault', implied
             w_cmd = min(w_max, w_cmd + p['turn_accel'] * dt, math.sqrt(2 * p['turn_decel'] * rem))
             w_cmd = max(w_cmd, min(p['turn_min_dps'], w_max))
             vw = w_cmd * p['turn_ratio']
+            gl = s * (L.pos - sl)          # progress of each wheel in its own turning direction (wheel deg)
+            gr = -s * (R.pos - sr)
             if w_meas > w_cmd + p['overspeed']:
                 # faster than wanted (momentum, duty floor): coast, re-sync the references (main_ble.py 14/10)
                 L.sync(now)
                 R.sync(now)
+                rp = (gl + gr) / 2
                 L.out = R.out = 0
                 self._drive(0, 0)
             else:
-                if abs(L.ref + s * vw * dt - L.pos) < p['lag_max']:
-                    L.ref += s * vw * dt
-                if abs(R.ref - s * vw * dt - R.pos) < p['lag_max']:
-                    R.ref -= s * vw * dt
+                # one common progress for both wheels (22/12): the faster wheel waits when the other is turn_sync
+                # behind, so the robot turns about the middle of the axle (21/12: the wheel turning backward
+                # went half as far, the axle drifted 4-8 cm per 180 deg)
+                if rp - min(gl, gr) < p['turn_sync']:
+                    rp += vw * dt
+                L.ref = sl + s * rp
+                R.ref = sr - s * rp
                 self._drive(self._wheel_out(L, s * vw, dt), self._wheel_out(R, -s * vw, dt))
             self._record(t0)
             for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
@@ -1140,11 +1179,8 @@ class VisionBot:
                     h_int = 0.0
                 he = self._goal - self._heading
                 if abs(cur[0]) > 0.5:
-                    h_int = _clamp(h_int + he * dt, -5.0, 5.0)
+                    h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                 k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
-                enc_dh = ((L.pos - seg[1]) - (R.pos - seg[2])) / 2 * WHEEL_DIAMETER_MM / WHEEL_TRACK_MM
-                if abs((self._heading - seg[0]) - enc_dh) > 25:
-                    self._gyro_fault('lệch xa góc tính từ encoder')
             elif seg is not None:
                 # leaving a straight stretch: keep the references where they are (no jump), forget the goal
                 base[0] += k
