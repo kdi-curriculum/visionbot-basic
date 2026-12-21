@@ -204,11 +204,26 @@ Script tự chấm cột `q18_pass` khi có số đo bằng thước (tốc đ�
 
 ### File kết quả
 
-`results/q17_<ngày>_<giờ>_<full|low>.csv` (UTF-8 có BOM, Excel mở đúng tiếng Việt), mỗi phép đo một dòng, ghi ngay sau khi nhập nên dừng giữa chừng vẫn giữ các dòng đã đo. Cột chính: `battery_v`, `test`, `rep`, `command`, `robot_result`, `robot_ms`, `robot_dist_cm` (encoder), `robot_angle_deg` (gyro), `wheel_l_deg`, `wheel_r_deg`, `gyro_ok`, `still_l_ms`, `still_r_ms` (bánh đứng yên lâu nhất), `dev_l_pct`, `dev_r_pct` (lệch tốc độ theo encoder), `ruler`, `ruler_lateral_cm`, `q18_limit`, `q18_pass`, `note`. Đo xong thì commit file vào `results/` (hay gửi lại) để Claude kiểm số.
+`results/q17_<ngày>_<giờ>_<full|low>.csv` (UTF-8 có BOM, Excel mở đúng tiếng Việt), mỗi phép đo một dòng, ghi ngay sau khi nhập nên dừng giữa chừng vẫn giữ các dòng đã đo. Cột chính: `battery_v`, `test`, `rep`, `command`, `robot_result`, `robot_ms`, `robot_dist_cm` (encoder), `robot_angle_deg` (gyro), `wheel_l_deg`, `wheel_r_deg`, `gyro_ok`, `still_l_ms`, `still_r_ms` (bánh đứng yên lâu nhất), `dev_l_pct`, `dev_r_pct` (lệch tốc độ theo encoder), `ruler`, `ruler_lateral_cm`, `q18_limit`, `q18_pass`, `note`; với `--camera` thêm `ruler_source` (`camera` hay `ruler`), `camera_forward_cm`, `camera_lateral_cm` (phải dương), `camera_heading_deg` (phải dương, cùng dấu `robot_angle_deg`), `camera_marker_err_pct`, `camera_note`, `video`. Thư mục `results/` không đưa vào git (`.gitignore`): đo xong thì gửi file CSV (và video cần xem) cho Claude kiểm số.
+
+### Đo bằng camera (`--camera`)
+
+Webcam ANYKA trên máy chủ nhìn xuống ô băng dính 60 cm. `cam_live.py` (repo vision-bot, `demo/chay-that/`) giữ webcam và phát ảnh gốc 1920×1080 ở `http://127.0.0.1:8765/anh.jpg`. `tools/camera.py` (cần `opencv-python-headless`, `numpy`) định vị marker ArUco mã 7 trên nóc robot, ra toạ độ trục bánh và hướng.
+
+```bash
+python tools/camera.py calibrate anh.jpg TLx,TLy TRx,TRy BRx,BRy BLx,BLy   # một lần, mỗi khi webcam xê dịch
+python tools/camera.py check anh.jpg                  # cạnh marker so với 4,8 cm, cảnh báo khi lệch quá 3%
+python tools/run_tests.py --camera --only speed,straight,turn
+python tools/run_tests.py --camera http://may-khac:8765 --camera-calib duong/dan/calib.json
+```
+
+Hiệu chỉnh mặc định ở `results/camera_calib.json` (đổi bằng `--camera-calib` hay biến `VBOT_CAMERA_CALIB`; đọc được cả `localize_calib.json` của repo vision-bot). Mỗi lượt: chụp, định vị trước khi gửi lệnh; quay video 1280×720, 20 khung/giây, có nhãn lượt và giờ, vào `results/video/<giờ>_<phần>_<bài>_<lượt>.mp4`; robot báo xong thì chờ 0,5 giây, chụp, định vị lần nữa, quay thêm 1 giây rồi dừng video. Script in quãng tiến, lệch ngang, góc quay theo camera; câu hỏi số thước hiện sẵn số camera: Enter là lấy số camera, gõ số là thay bằng số thước, gõ `-` là để trống. Camera không trả ảnh, không thấy marker (robot ra ngoài khung, tay che) hay thiếu OpenCV, file hiệu chỉnh thì lượt đó hỏi thước như cũ. Phần `turn`: hướng camera sai tới khoảng 1,5 độ ở phía xa ô, sát mức ±2 độ của Q18, nên lượt nào sát mức thì đo lại bằng thước đo góc. Sai số và chênh lệch camera với encoder khi tiến: `docs/gearbox.md`, mục 5.
+
+Thử không cần webcam, robot: `nice -n 10 uv run -q --with opencv-python-headless --with numpy python3 tests/sim_camera.py` (ảnh mẫu 21/12 trong `tests/data/`).
 
 ## Còn mở
 
 - Chưa chạy trên robot: thông số ma sát nghỉ, tăng lực, giữ hướng, pha chốt mới đúng trên mô hình. Rủi ro lớn nhất là tốc độ 1 và 2 chạy giật (dính rồi trượt) như Q15 đã ghi.
-- Thang 100 ≈ 200 RPM chốt sau lượt đo pin yếu: nếu tốc độ 100 lúc pin yếu không đạt (bánh tụt, `dev_l_pct` âm nhiều), hạ `RPM_AT_SPEED_100`.
+- Thang 100 ≈ 200 RPM chốt sau lượt đo pin yếu: nếu tốc độ 100 lúc pin yếu không đạt (bánh tụt, `dev_l_pct` âm nhiều), hạ `RPM_AT_SPEED_100`. Số nguồn, ước lượng và cách đo tốc tối đa: `docs/gearbox.md`, mục 6 (phép đo tốc độ 100 trong 1 giây chưa đủ dài để đo tốc tối đa).
 - Nạp bản gộp 48 KB vào RAM qua raw REPL BLE chưa thử; `main_ble.py` 9,5 KB đã nạp được. Nếu robot báo `MemoryError` khi nạp, cần thêm cách ghi file vào một thư mục riêng (không đụng `main.py`).
 - Đọc cảm biến góc: chờ Thắng xác nhận việc không dùng `angle_sensor.py` của Thuận (xem bảng câu tự chốt).

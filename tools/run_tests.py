@@ -6,10 +6,16 @@ Chạy (Linux hoặc Windows, cần Python 3.9+ và `pip install bleak`):
     python tools/run_tests.py --battery low --only turn,straight
     python tools/run_tests.py --step 2              # bước 2: càng, siêu âm, màu, line
     python tools/run_tests.py --no-load             # robot đã chạy bench từ lần trước (không nạp lại)
+    python tools/run_tests.py --camera              # webcam đo thay thước, mỗi lượt một video (tools/camera.py)
 
 Script nạp vbot.py + bench vào RAM robot qua BLE (không ghi main.py), rồi với mỗi phép đo:
 in việc cần làm, chờ Enter, chạy lệnh, in kết quả robot tự đo, hỏi số đo bằng thước, ghi ngay một dòng CSV
 vào results/q17_<giờ>_<pin>.csv. Gõ s để bỏ qua một phép đo, q để dừng (file CSV vẫn giữ các dòng đã đo).
+
+Với --camera [URL] (cam_live.py, mặc định http://127.0.0.1:8765; cần opencv-python-headless, numpy và file hiệu
+chỉnh --camera-calib): trước và sau mỗi lượt chụp ảnh, định vị marker trên nóc robot, tự điền quãng tiến, lệch ngang,
+góc quay làm số đo (Enter giữ số camera, gõ số thước để thay), quay video results/video/<giờ>_<phần>_<bài>_<lượt>.mp4.
+Không có camera hay không thấy marker thì hỏi thước như cũ.
 """
 import argparse
 import asyncio
@@ -31,6 +37,10 @@ DATA_SKIP = {"result", "ms", "dist", "angle", "wl", "wr", "gyro", "still_l", "st
 COLS = ["time", "robot", "battery_label", "battery_v", "section", "test", "rep", "command", "robot_result", "robot_ms",
         "robot_dist_cm", "robot_angle_deg", "wheel_l_deg", "wheel_r_deg", "gyro_ok", "still_l_ms", "still_r_ms",
         "dev_l_pct", "dev_r_pct", "ruler", "ruler_lateral_cm", "q18_limit", "q18_pass", "note", "data"]
+# --camera: where ruler / ruler_lateral_cm came from, raw camera numbers (vbot signs: right positive), video file
+CAMERA_COLS = ["ruler_source", "camera_forward_cm", "camera_lateral_cm", "camera_heading_deg", "camera_marker_err_pct",
+               "camera_note", "video"]
+COLS += CAMERA_COLS
 COLOR_STEPS = [("red", "giấy đỏ"), ("green", "giấy xanh lá"), ("blue", "giấy xanh dương"), ("floor", "nền sa bàn (trắng)"),
                ("line", "vạch đen")]
 
@@ -89,6 +99,10 @@ def fmt4(v):
 
 
 class Bench:
+    cam = None          # camera.BenchCamera with --camera
+    _cam_run = False    # the last run() used the camera; cleared by write()
+    _sources = ()
+
     def __init__(self, link, writer, fh, battery, robot=""):
         self.link = link
         self.robot = robot
@@ -121,11 +135,80 @@ class Bench:
             "q18_pass": "" if ok is None else ("dat" if ok else "KHONG DAT"), "note": note,
             "data": " ".join("%s=%s" % (k, fmt4(v)) for k, v in d.items() if k not in DATA_SKIP),
         }
+        row.update(self.camera_fields())
         self.w.writerow(row)
         self.fh.flush()
         self.rows.append(row)
         if ok is not None:
             say("    Q18 (%s): %s" % (limit, "ĐẠT" if ok else "KHÔNG ĐẠT"))
+
+    # ---------------------------------------------------------------- camera (--camera, tools/camera.py)
+
+    async def run(self, section, test, rep, text, timeout=120):
+        """cmd() for one measured run; with the camera: locate before and after, one video per run."""
+        self._cam_run = False
+        self._sources = []
+        if self.cam is None:
+            return await self.cmd(text, timeout)
+        await asyncio.to_thread(self.cam.begin, section, test, rep)
+        try:
+            d = await self.cmd(text, timeout)
+        finally:
+            await asyncio.to_thread(self.cam.end)
+            self._cam_run = True
+        say("    " + self.cam.summary())
+        return d
+
+    def _cam_motion(self):
+        return self.cam.motion if (self.cam is not None and self._cam_run) else None
+
+    def cam_forward(self):
+        m = self._cam_motion()
+        return None if m is None else round(m["forward"], 2)
+
+    def cam_lateral(self):
+        # right positive, like ruler_lateral_cm
+        m = self._cam_motion()
+        return None if m is None else round(-m["lateral_left"], 2)
+
+    def cam_turn(self, direction, deg):
+        # angle turned in the commanded direction, next to deg (the camera sees the heading modulo 360)
+        m = self._cam_motion()
+        return None if m is None else round(_camera.turned_angle(m["turn_left"], direction, deg), 2)
+
+    async def measure(self, prompt, cam_value):
+        """Ruler number; with a camera value, Enter keeps it and a typed number overrides it."""
+        if cam_value is None:
+            v = await ask_number(prompt)
+            if v is not None:
+                self._sources.append("ruler")
+            return v
+        while True:
+            s = await ask("    %s: camera %s (Enter giữ số camera, gõ số thước để thay, - nếu không lấy): " % (
+                prompt, fmt(cam_value).replace(".", ",")))
+            if not s:
+                self._sources.append("camera")
+                return cam_value
+            if s == "-":
+                return None
+            if s.lower() == "q":
+                raise Quit()
+            try:
+                v = float(s.replace(",", "."))
+            except ValueError:
+                say("    Không đọc được số, gõ lại (ví dụ 30,5)")
+                continue
+            self._sources.append("ruler")
+            return v
+
+    def camera_fields(self):
+        f = dict.fromkeys(CAMERA_COLS, "")
+        f["ruler_source"] = "+".join(sorted(set(self._sources)))
+        if self.cam is not None and self._cam_run:
+            f.update(self.cam.fields())
+        self._cam_run = False
+        self._sources = []
+        return f
 
     # ---------------------------------------------------------------- sections
 
@@ -137,11 +220,11 @@ class Bench:
                                     "dán vạch băng dính ngay dưới trục bánh để đo quãng đường." % (sp, fmt(sec), exp, exp + 20)):
                 continue
             c = "time forward %s %d" % (fmt(sec), sp)
-            d = await self.cmd(c, 60)
+            d = await self.run("speed", "speed_%d" % sp, 1, c, 60)
             say("    robot: %s, encoder %.1f cm, bánh trái đứng tối đa %s ms, phải %s ms, lệch tốc độ trái %s%%, phải %s%%" % (
                 d.get("result"), d.get("dist", 0), fmt(d.get("still_l")), fmt(d.get("still_r")),
                 fmt(d.get("dev_l")), fmt(d.get("dev_r"))))
-            ruler = await ask_number("Quãng đường đo bằng thước, từ vạch tới trục bánh (cm)")
+            ruler = await self.measure("Quãng đường đo bằng thước, từ vạch tới trục bánh (cm)", self.cam_forward())
             note = ""
             if sp in (1, 2):
                 note = await ask("    Hai bánh có quay đều suốt lúc chạy không? (Enter nếu có, ghi chú nếu không): ")
@@ -170,13 +253,14 @@ class Bench:
                                         "phía trước trống %d cm.%s" % (cm, rep, reps, cm + 20, extra)):
                     continue
                 c = "fwd %d 50" % cm
-                d = await self.cmd(c, 60)
+                d = await self.run("straight", "forward_%d" % cm, rep, c, 60)
                 say("    robot: %s, encoder %.2f cm, gyro lệch %.1f độ, %s ms" % (
                     d.get("result"), d.get("dist", 0), d.get("angle", 0), fmt(d.get("ms"))))
-                ruler = await ask_number("Quãng đường đo bằng thước, từ vạch tới trục bánh (cm)")
+                ruler = await self.measure("Quãng đường đo bằng thước, từ vạch tới trục bánh (cm)", self.cam_forward())
                 lateral = None
                 if cm == 100:
-                    lateral = await ask_number("Lệch ngang của tâm trục bánh so với đường thẳng (cm, lệch phải dương)")
+                    lateral = await self.measure("Lệch ngang của tâm trục bánh so với đường thẳng (cm, lệch phải dương)",
+                                                 self.cam_lateral())
                 ok = None
                 limit = "±1 cm" if cm == 30 else "±2 cm, lệch ngang <= 3 cm"
                 if ruler is not None:
@@ -197,14 +281,16 @@ class Bench:
                                         "(bánh đa hướng hay kẹt ở ron), đã dán vạch hướng ban đầu." % (vi, deg, rep)):
                     continue
                 c = "turn %s %d 50" % (d_name, deg)
-                d = await self.cmd(c, 60)
+                d = await self.run("turn", "turn_%d" % deg, rep, c, 60)
                 say("    robot: %s, gyro %.1f độ, %s ms, bánh %s/%s độ, bù trượt học được %s" % (
                     d.get("result"), d.get("angle", 0), fmt(d.get("ms")), fmt(d.get("wl")), fmt(d.get("wr")), fmt(d.get("ratio"))))
+                cam = self.cam_turn(d_name, deg)
                 if deg == 360:
-                    dev = await ask_number("Lệch so với vạch ban đầu (độ; quay quá là dương, thiếu là âm)")
+                    dev = await self.measure("Lệch so với vạch ban đầu (độ; quay quá là dương, thiếu là âm)",
+                                             None if cam is None else round(cam - 360, 2))
                     ruler = None if dev is None else 360 + dev
                 else:
-                    ruler = await ask_number("Góc đo bằng thước đo góc (độ)")
+                    ruler = await self.measure("Góc đo bằng thước đo góc (độ)", cam)
                 lim = 3 if deg == 360 else 2
                 ok = None if ruler is None else abs(ruler - deg) <= lim
                 self.write("turn", "turn_%d" % deg, rep, c, d, ruler, None, "±%d độ" % lim, ok)
@@ -216,7 +302,7 @@ class Bench:
                                     "tốc độ 30 rồi phải tự dừng sau khoảng 2 giây." % vi):
                 continue
             c = "fwd 30 30"
-            d = await self.cmd(c, 30)
+            d = await self.run("block", "block_%s" % side, 1, c, 30)
             say("    robot: %s sau %s ms (mong đợi blocked_%s, khoảng 2000 đến 3000 ms)" % (d.get("result"), fmt(d.get("ms")), side))
             note = await ask("    Robot có in dòng 'VisionBot: dừng vì bánh ... bị chặn' và nhả bánh không? (Enter nếu có, ghi chú nếu không): ")
             ok = str(d.get("result", "")).startswith("blocked")
@@ -231,10 +317,10 @@ class Bench:
                 continue
             await self.cmd("fault " + kind, 10)
             c = "turn right 90 50"
-            d = await self.cmd(c, 60)
+            d = await self.run("fault", "fault_%s" % kind, 1, c, 60)
             say("    robot: %s, gyro_ok=%s (mong đợi 0), góc ước theo encoder %.1f độ" % (
                 d.get("result"), fmt(d.get("gyro")), d.get("angle", 0)))
-            ruler = await ask_number("Góc đo bằng thước đo góc (độ)")
+            ruler = await self.measure("Góc đo bằng thước đo góc (độ)", self.cam_turn("right", 90))
             note = await ask("    Robot có in 'VisionBot: cảm biến góc hỏng (...)' không? (Enter nếu có, ghi chú nếu không): ")
             ok = d.get("gyro") == 0 and d.get("ok") == 1
             self.write("fault", "fault_%s" % kind, 1, c, d, ruler, None, "chuyển sang encoder, in cảnh báo", ok, note)
@@ -255,7 +341,7 @@ class Bench:
             if not await wait_enter("Càng: %s (bước %d/%d)." % (vi, rep, len(steps))):
                 continue
             c = "grip " + act
-            d = await self.cmd(c, 20)
+            d = await self.run("grip", "grip_%s" % act, rep, c, 20)
             say("    robot: %s sau %s ms; rung khi chạy %s..%s g (giữa %s), 2 cửa sổ cuối %s g" % (
                 d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_run_min")), fmt(d.get("vib_run_max")),
                 fmt(d.get("vib_run_med")), fmt(d.get("vib_end"))))
@@ -267,7 +353,7 @@ class Bench:
             await self.cmd("grip open", 20)
             await ask("    Đặt vật giữa hai càng rồi Enter: ")
             c = "grip close"
-            d = await self.cmd(c, 20)
+            d = await self.run("grip", "grip_object", 1, c, 20)
             say("    robot: %s sau %s ms, 2 cửa sổ cuối %s g" % (d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_end"))))
             note = await ask("    Càng có giữ chặt vật và tự tắt (hết tiếng kêu) không? (Enter nếu có, ghi chú nếu không): ")
             ok = d.get("result") == "gripped" and not note
@@ -333,6 +419,20 @@ class Bench:
             self.write("line", "line_note", 1, "", {}, None, None, "", None, note)
 
 
+_camera = None
+
+
+def open_camera(url, calib, video_dir):
+    """camera.BenchCamera, or None (ruler only) when OpenCV, the calibration or the webcam is missing."""
+    global _camera
+    try:
+        import camera as _camera  # noqa: E402  (tools/camera.py, needs opencv-python-headless and numpy)
+    except ImportError as e:
+        say("Camera: không nạp được tools/camera.py (%s; pip install opencv-python-headless numpy). Đo bằng thước." % e)
+        return None
+    return _camera.open_bench_camera(url, calib, video_dir, say)
+
+
 async def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--battery", choices=["full", "low"], help="full: pin đầy khoảng 8 V; low: pin yếu khoảng 6,8 V")
@@ -342,6 +442,9 @@ async def main(argv):
     ap.add_argument("--address", help="địa chỉ BLE, nếu không muốn quét")
     ap.add_argument("--no-load", action="store_true", help="không nạp lại (robot đang chạy bench)")
     ap.add_argument("--out", default=os.path.join(ROOT, "results"))
+    ap.add_argument("--camera", nargs="?", const="http://127.0.0.1:8765", metavar="URL",
+                    help="webcam cam_live.py đo thay thước, quay video mỗi lượt (mặc định http://127.0.0.1:8765)")
+    ap.add_argument("--camera-calib", help="file hiệu chỉnh camera (mặc định results/camera_calib.json)")
     a = ap.parse_args(argv)
     default = SECTIONS2 if a.step == 2 else SECTIONS
     sections = default if not a.only else [s.strip() for s in a.only.split(",") if s.strip()]
@@ -355,6 +458,7 @@ async def main(argv):
     os.makedirs(a.out, exist_ok=True)
     step2 = all(s in SECTIONS2 for s in sections)
     path = os.path.join(a.out, "q17%s_%s_%s.csv" % ("s2" if step2 else "", time.strftime("%Y%m%d_%H%M%S"), battery))
+    cam = open_camera(a.camera, a.camera_calib, os.path.join(a.out, "video")) if a.camera else None
     say("Bật robot, để gần máy (dưới 3 m), đóng app OhStem nếu đang nối với robot.")
     try:
         client, link, dev = await vbot_link.connect(a.name, a.address)
@@ -365,6 +469,7 @@ async def main(argv):
     w = csv.DictWriter(fh, fieldnames=COLS)
     w.writeheader()
     b = Bench(link, w, fh, battery, getattr(dev, "name", "") or "")
+    b.cam = cam
     try:
         if not a.no_load:
             say("Nạp lõi chuyển động vào RAM robot (không ghi main.py; tắt robot là mất)...")
