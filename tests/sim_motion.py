@@ -1,0 +1,730 @@
+"""CPython simulation of vbot.py logic (no robot needed).
+
+Run: nice -n 10 python3 tests/sim_motion.py [test_name ...]
+
+Fakes the motor driver, encoders and gyro with a rough physics model (static friction, dead zone, slip when
+turning in place, robot inertia) and runs vbot.py on CPython asyncio with a virtual clock: time only moves
+when every task sleeps (plus a fixed cost per I2C transfer), so results do not depend on the machine load.
+The model only checks the logic (stop, replace, timeout, blocked wheel, gyro fault -> encoder); its numbers are
+not used to tune the robot.
+"""
+import asyncio
+import contextlib
+import io
+import math
+import os
+import random
+import sys
+import time
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+VT = [0.0]          # virtual time (s)
+I2C_COST_S = 0.0004  # one I2C transfer on the robot (100 kHz driver bus) takes roughly this long
+
+
+def sim_us():
+    return int(VT[0] * 1e6)
+
+
+class VirtualLoop(asyncio.SelectorEventLoop):
+    def __init__(self):
+        super().__init__()
+        orig = self._selector.select
+
+        def select(timeout=None):
+            if timeout is not None and timeout > 0:
+                VT[0] += timeout
+            return orig(0)
+        self._selector.select = select
+
+    def time(self):
+        return VT[0]
+
+
+def i2c_cost(k=1.0):
+    VT[0] += I2C_COST_S * k
+
+
+time.ticks_us = sim_us
+time.ticks_ms = lambda: sim_us() // 1000
+time.ticks_diff = lambda a, b: a - b
+
+
+def _advance_us(us):
+    VT[0] += us / 1e6
+
+
+time.sleep_us = _advance_us                       # blocking waits of the sensor code move the clock
+time.sleep_ms = lambda ms: _advance_us(ms * 1000)
+
+
+async def _sleep_ms(ms):
+    await asyncio.sleep(ms / 1000)
+
+
+asyncio.sleep_ms = _sleep_ms
+
+TICKS = 1152
+LSB = 32.8
+
+
+class Plant:
+    """Two wheels (driver index 0 = E1 = left, 1 = E2 = right, right mounted mirrored) and the robot body."""
+
+    def __init__(self):
+        self.t = sim_us()
+        self.u = [0.0, 0.0]          # duty in driver frame
+        self.brake = [False, False]
+        self.th = [0.0, 0.0]         # motor angle in driver frame (deg)
+        self.w = [0.0, 0.0]          # motor speed in driver frame (deg/s)
+        self.stiction = [31.0, 29.0]
+        self.full = [1650.0, 1500.0]  # deg/s at 100% (left wheel ~10% faster, as measured 29/11)
+        self.battery = 1.0
+        self.blocked = [False, False]
+        self.heading = 0.0           # true robot heading, clockwise deg
+        self.rot = 0.0               # true robot rate, clockwise deg/s
+        self.x = 0.0                 # cm, along the initial heading
+        self.y = 0.0                 # cm, to the right
+        self.turn_ratio = 2.4        # wheel deg per robot deg when turning in place (slip)
+        self.bias = 37.0             # raw gyro bias (LSB)
+        self.noise = 1.0             # raw LSB
+        self.shake_until = 0
+        self.sign = [1, -1]
+        self.i2c_fail = False
+        # gripper on M4 (rnd/README.md 13/10: + opens; open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash)
+        self.grip_u = 0.0
+        self.grip_pos = 0.0          # 0 closed .. 1 open
+        self.grip_dir = 0            # direction of the last motion (backlash when it changes)
+        self.grip_slack = 0.0        # s of backlash still to take up
+        self.grip_travel_s = 1.6     # full stroke at 60% duty
+        self.grip_object = None      # closing stops here (an object between the jaws), e.g. 0.4
+        self.grip_vib = 0.0          # current accelerometer std (g)
+        self.grip_stall_ms = 0.0     # time spent pressing at an end
+        self.filter_on = True
+
+    def step(self):
+        now = sim_us()
+        while now - self.t > 0:
+            dt_us = min(1000, now - self.t)
+            self.t += dt_us
+            self._integrate(dt_us / 1e6)
+            self._grip(dt_us / 1e6)
+
+    def _grip(self, dt):
+        u = self.grip_u
+        if abs(u) < 25:
+            self.grip_vib = 0.003
+            self.grip_stall_ms = 0.0
+            return
+        d = 1 if u > 0 else -1
+        if d != self.grip_dir:
+            self.grip_dir = d
+            self.grip_slack = 0.45
+        if self.grip_slack > 0:
+            self.grip_slack -= dt
+            self.grip_vib = 0.03         # motor spins freely through the backlash
+            return
+        rate = (abs(u) - 20) / 40 / self.grip_travel_s * self.battery
+        lo = self.grip_object if (d < 0 and self.grip_object is not None) else 0.0
+        new = self.grip_pos + d * rate * dt
+        if new >= 1.0 or new <= lo:
+            self.grip_pos = 1.0 if new >= 1.0 else lo
+            self.grip_vib = 0.006        # pressing: 0.004..0.008 g (13/10)
+            self.grip_stall_ms += dt * 1000
+        else:
+            self.grip_pos = new
+            self.grip_vib = 0.02 + 0.01 * random.random()
+            self.grip_stall_ms = 0.0
+
+    def _integrate(self, dt):
+        for i in range(2):
+            u = self.u[i]
+            w = self.w[i]
+            if self.blocked[i]:
+                self.w[i] = 0.0
+                continue
+            if self.brake[i]:
+                w += (0 - w) * min(1, dt / 0.01)
+            elif abs(u) < self.stiction[i] and abs(w) < 5:
+                w = 0.0
+            elif u == 0:
+                w += (0 - w) * min(1, dt / 0.03)  # 13/10: wheel coasts ~30 deg after power off
+            else:
+                target = math.copysign(max(0.0, abs(u) - 20) / 80 * self.full[i] * self.battery, u)
+                w += (target - w) * min(1, dt / 0.06)
+            self.w[i] = w
+            self.th[i] += w * dt
+        vl = self.w[0] * self.sign[0]
+        vr = self.w[1] * self.sign[1]
+        spin = abs(vl - vr) / (abs(vl) + abs(vr) + 1e-6)
+        ratio = 1.794 + (self.turn_ratio - 1.794) * spin
+        rot_target = (vl - vr) / 2 / ratio
+        self.rot += (rot_target - self.rot) * min(1, dt / 0.08)
+        self.heading += self.rot * dt
+        fwd = (vl + vr) / 2 * math.pi * 6.5 / 360  # cm/s
+        h = math.radians(self.heading)
+        self.x += fwd * math.cos(h) * dt
+        self.y += fwd * math.sin(h) * dt
+
+    def distance(self):
+        return (self.th[0] * self.sign[0] + self.th[1] * self.sign[1]) / 2 * math.pi * 65 / 3600
+
+
+PLANT = None
+
+
+def _idx(mask):
+    return [i for i, m in ((0, 16), (1, 32)) if mask & m]
+
+
+class FakeDriver:
+    def __init__(self):
+        pass
+
+    def set_motors(self, mask, speed):
+        i2c_cost()
+        PLANT.step()
+        if PLANT.i2c_fail:
+            raise OSError(5)
+        speed = max(-100, min(100, int(speed)))
+        for i in _idx(mask):
+            PLANT.u[i] = speed
+            PLANT.brake[i] = False
+        if mask & 8:
+            PLANT.grip_u = speed
+
+    def stop(self, mask=63):
+        self.set_motors(mask, 0)
+
+    def _stop_esp(self, mask):
+        # M3/M4 pins on the ESP32 itself: works without the I2C bus (vbot_mdv2.py)
+        if mask & 8:
+            PLANT.grip_u = 0
+
+    def battery(self):
+        i2c_cost()
+        return round(7.8 * PLANT.battery, 1)
+
+    def brake(self, mask=63):
+        i2c_cost()
+        PLANT.step()
+        for i in _idx(mask):
+            PLANT.u[i] = 0
+            PLANT.brake[i] = True
+        if mask & 8:
+            PLANT.grip_u = 0
+
+    def get_encoder(self, motors=63):
+        i2c_cost(2)
+        PLANT.step()
+        if PLANT.i2c_fail:
+            raise OSError(5)
+        return [int(PLANT.th[0] * TICKS / 360), int(PLANT.th[1] * TICKS / 360)]
+
+
+class FakeImu:
+    def __init__(self):
+        pass
+
+    def gyro_z_raw(self):
+        i2c_cost(0.3)
+        PLANT.step()
+        noise = random.gauss(0, PLANT.noise)
+        if sim_us() < PLANT.shake_until:
+            noise += random.gauss(0, 200)
+        return int(round(-PLANT.rot * LSB + PLANT.bias + noise))
+
+    def set_filter(self, on):
+        i2c_cost()
+        PLANT.filter_on = bool(on)
+
+    def accel_raw(self):
+        i2c_cost(0.6)
+        PLANT.step()
+        std = PLANT.grip_vib * (0.35 if PLANT.filter_on else 1.0)
+        z = 16384 * (1 + random.gauss(0, std))
+        return int(random.gauss(0, 30)), int(random.gauss(0, 30)), int(z)
+
+
+sys.modules['vbot_mdv2'] = types.SimpleNamespace(MotorDriverV2=FakeDriver)
+sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB, ACCEL_LSB_PER_G=16384)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_machine  # noqa: E402
+fake_machine.install(sim_us, _advance_us, i2c_cost)
+
+import vbot  # noqa: E402
+import vbot_sensors  # noqa: E402
+
+CONFIG_PATH = '/dev/shm/vbot_sim_config_%d.json' % os.getpid()
+
+
+class Out(io.StringIO):
+    def text(self):
+        return self.getvalue()
+
+
+def new_robot():
+    global PLANT
+    PLANT = Plant()
+    random.seed(1)
+    fake_machine.reset()
+    vbot_sensors._i2c[0] = None
+    vbot_sensors.CONFIG_PATH = CONFIG_PATH
+    try:
+        os.remove(CONFIG_PATH)
+    except OSError:
+        pass
+    return vbot.VisionBot()
+
+
+def wheel_still_max_ms(log, col):
+    # longest time (ms) a wheel did not move by at least 1 deg, from robot.log samples
+    worst = 0
+    t_last = log[0][0]
+    p_last = log[0][col]
+    for row in log[1:]:
+        if abs(row[col] - p_last) >= 1.0:
+            t_last = row[0]
+            p_last = row[col]
+        worst = max(worst, row[0] - t_last)
+    return worst
+
+
+# ---------------------------------------------------------------- tests
+
+async def t_setup_and_auto_init(out):
+    r = new_robot()
+    ok = await r.move_distance('forward', 10, 50)
+    assert 'chưa có khối khởi tạo' in out.text(), out.text()
+    assert ok and r._ready and r._gyro_ok
+    assert abs(r._bias - PLANT.bias) < 1.0, r._bias
+
+
+async def t_calib_restarts_when_moved(out):
+    r = new_robot()
+    PLANT.shake_until = sim_us() + 600_000
+    await r.setup()
+    assert 'robot bị động khi hiệu chỉnh' in out.text(), out.text()
+    assert r._gyro_ok and abs(r._bias - PLANT.bias) < 1.0, r._bias
+
+
+async def t_forward_30(out):
+    r = new_robot()
+    await r.setup()
+    t = time.ticks_ms()
+    ok = await r.move_distance('forward', 30, 50)
+    el = time.ticks_ms() - t
+    assert ok and r.last_result == 'done', r.last_result
+    assert abs(PLANT.distance() - 30) < 1.0, PLANT.distance()
+    assert abs(r.distance() - 30) < 1.0, r.distance()
+    assert PLANT.u == [0, 0] and not r._moving
+    return 'thật %.2f cm, %d ms' % (PLANT.distance(), el)
+
+
+async def t_forward_100_heading_hold(out):
+    r = new_robot()
+    await r.setup()
+    ok = await r.move_distance('forward', 100, 80)
+    assert ok
+    assert abs(PLANT.x - 100) < 1.0 and abs(PLANT.y) < 3.0, (PLANT.x, PLANT.y)
+    assert abs(PLANT.heading) < 3.0, PLANT.heading
+    return 'x %.2f cm, lệch ngang %.2f cm, hướng %.2f độ' % (PLANT.x, PLANT.y, PLANT.heading)
+
+
+async def t_backward_20(out):
+    r = new_robot()
+    await r.setup()
+    ok = await r.move_distance('backward', 20, 40)
+    assert ok and abs(PLANT.distance() + 20) < 1.0, PLANT.distance()
+    assert abs(r.distance() + 20) < 1.0
+
+
+async def t_turns(out):
+    r = new_robot()
+    await r.setup()
+    res = []
+    for d, deg in (('right', 90), ('left', 180), ('right', 360), ('left', 90)):
+        h0 = PLANT.heading
+        t = time.ticks_ms()
+        ok = await r.turn_angle(d, deg, 50)
+        turned = PLANT.heading - h0
+        want = deg if d == 'right' else -deg
+        assert ok, r.last_result
+        assert abs(turned - want) < 2.0, (d, deg, turned)
+        res.append('%s %d: %.2f (%d ms)' % (d, deg, turned, time.ticks_ms() - t))
+    assert abs(r.p['turn_ratio'] - PLANT.turn_ratio) < 0.3, r.p['turn_ratio']
+    return '; '.join(res) + '; turn_ratio học được %.2f' % r.p['turn_ratio']
+
+
+async def t_turn_speed_100_slows_down(out):
+    r = new_robot()
+    await r.setup()
+    ok = await r.turn_angle('right', 90, 100)
+    assert ok and abs(PLANT.heading - 90) < 2.0, PLANT.heading
+    return 'hướng thật %.2f' % PLANT.heading
+
+
+async def t_stop_from_other_task(out):
+    r = new_robot()
+    await r.setup()
+    res = {}
+
+    async def drive():
+        res['ok'] = await r.move_distance('forward', 100, 50)
+        res['t'] = time.ticks_ms()
+
+    task = asyncio.create_task(drive())
+    await asyncio.sleep_ms(600)
+    t_stop = time.ticks_ms()
+    await r.stop()
+    await asyncio.sleep_ms(50)
+    assert task.done() and res['ok'] is False, res
+    assert res['t'] - t_stop < 60, res['t'] - t_stop
+    assert PLANT.u == [0, 0] and not any(PLANT.brake), (PLANT.u, PLANT.brake)  # brake, then release
+    d = PLANT.distance()
+    await asyncio.sleep_ms(500)
+    assert abs(PLANT.distance() - d) < 0.3
+    assert d < 50
+    return 'dừng ở %.1f cm' % d
+
+
+async def t_new_command_replaces(out):
+    r = new_robot()
+    await r.setup()
+    await r.move('forward', 50)
+    await asyncio.sleep_ms(500)
+    assert r._moving and PLANT.u[0] != 0
+    a0 = r.angle()
+    ok = await r.turn_angle('right', 90, 50)
+    assert ok and abs(r.angle() - a0 - 90) < 2.0, (a0, r.angle())
+    d = PLANT.distance()
+    await asyncio.sleep_ms(600)
+    assert abs(PLANT.distance() - d) < 0.3, 'forever loop still running'
+    assert PLANT.u == [0, 0]
+    # two waiting commands from two tasks: the second one wins, the first returns False
+    res = {}
+
+    async def a():
+        res['a'] = await r.move_distance('forward', 100, 30)
+
+    ta = asyncio.create_task(a())
+    await asyncio.sleep_ms(300)
+    res['b'] = await r.move_distance('backward', 5, 30)
+    await asyncio.sleep_ms(20)
+    assert ta.done() and res['a'] is False and res['b'] is True, res
+
+
+async def t_timed(out):
+    r = new_robot()
+    await r.setup()
+    t = time.ticks_ms()
+    ok = await r.move_time('forward', 1, 50)
+    el = time.ticks_ms() - t
+    assert ok and 1000 <= el < 1300, el
+    assert PLANT.u == [0, 0]
+    t = time.ticks_ms()
+    ok = await r.move_time('left', 1, 30)
+    assert ok and PLANT.heading < -20, PLANT.heading
+    return 'tới 1 s: %d ms, %.1f cm' % (el, PLANT.x)
+
+
+async def t_wheels_and_stop(out):
+    r = new_robot()
+    await r.setup()
+    await r.set_wheels(40, -40)
+    await asyncio.sleep_ms(800)
+    assert PLANT.heading > 30, PLANT.heading
+    await r.set_wheels(0, 30)
+    await asyncio.sleep_ms(600)
+    assert abs(PLANT.w[0]) < 50 and abs(PLANT.w[1]) > 100, PLANT.w
+    await r.stop()
+    assert PLANT.u == [0, 0] and not r._moving
+    await r.set_wheels(-250, 300)  # clamped to -100..100
+    await asyncio.sleep_ms(50)
+    await r.stop()
+
+
+async def t_low_speed(out):
+    r = new_robot()
+    await r.setup()
+    worst = []
+    for sp in (1, 2):
+        r.log = []
+        ok = await r.move_time('forward', 4, sp)
+        assert ok
+        wl = wheel_still_max_ms(r.log, 1)
+        wr = wheel_still_max_ms(r.log, 2)
+        worst.append('tốc độ %d: trái đứng tối đa %d ms, phải %d ms, %.2f cm' % (sp, wl, wr, r.distance()))
+        assert wl < 1000 and wr < 1000, worst[-1]
+        r.reset_distance_angle()
+    r.log = []
+    PLANT.battery = 0.8
+    await r.move_time('forward', 2, 10)
+    v = r.distance() / 2
+    want = 10 * 12 * math.pi * 6.5 / 360
+    assert abs(v - want) / want < 0.2, (v, want)
+    worst.append('tốc độ 10, pin 80%%: %.2f cm/s (đặt %.2f)' % (v, want))
+    return '; '.join(worst)
+
+
+async def t_blocked_wheel(out):
+    r = new_robot()
+    await r.setup()
+    PLANT.blocked[0] = True
+    t = time.ticks_ms()
+    ok = await r.move_distance('forward', 30, 50)
+    el = time.ticks_ms() - t
+    assert not ok and r.last_result == 'blocked_left', r.last_result
+    assert 'bánh trái bị chặn' in out.text()
+    assert 2000 <= el < 3500, el
+    assert PLANT.u == [0, 0]
+    PLANT.blocked[0] = False
+    PLANT.blocked[1] = True  # one wheel blocked in a turn: the robot pivots on it and still turns
+    h0 = PLANT.heading
+    ok = await r.turn_angle('right', 90, 50)
+    assert (ok and abs(PLANT.heading - h0 - 90) < 2) or r.last_result == 'inexact', (r.last_result, PLANT.heading - h0)
+    PLANT.blocked[0] = True
+    ok = await r.turn_angle('right', 90, 50)
+    assert not ok and r.last_result.startswith('blocked'), r.last_result
+    return 'dừng sau %d ms' % el
+
+
+async def t_gyro_fault(out):
+    res = []
+    for kind in ('frozen', 'jumpy', 'weak'):
+        r = new_robot()
+        await r.setup()
+        await r.turn_angle('right', 90, 50)   # learns the turn ratio
+        await r.turn_angle('left', 90, 50)
+        r.simulate_gyro_fault(kind)
+        h0 = PLANT.heading
+        ok = await r.turn_angle('right', 90, 50)
+        turned = PLANT.heading - h0
+        assert ok, (kind, r.last_result)
+        assert not r._gyro_ok and 'cảm biến góc hỏng' in out.text(), kind
+        assert abs(turned - 90) < 10, (kind, turned)
+        h1 = PLANT.heading
+        ok = await r.turn_angle('left', 90, 50)
+        assert ok and abs((PLANT.heading - h1) + 90) < 10, (kind, PLANT.heading - h1)
+        assert abs(r.angle() - (PLANT.heading - 0)) < 15, (r.angle(), PLANT.heading)
+        res.append('%s: %.1f độ' % (kind, turned))
+    # no gyro at all on setup
+    r = new_robot()
+    vbot.Mpu6050 = _raise_oserror
+    try:
+        ok = await r.turn_angle('right', 90, 50)
+    finally:
+        vbot.Mpu6050 = FakeImu
+    assert ok and not r._gyro_ok and 'không thấy cảm biến góc' in out.text()
+    res.append('không có gyro: %.1f độ (bù trượt mặc định 2,6, mô hình 2,4)' % PLANT.heading)
+    return '; '.join(res)
+
+
+def _raise_oserror():
+    raise OSError(19)
+
+
+async def t_clamp_and_abs(out):
+    r = new_robot()
+    await r.setup()
+    assert r._speed(-50) == 50 and r._speed(150) == 100 and r._speed('x') == 0
+    ok = await r.move_distance('forward', -10, -50)
+    assert ok and abs(PLANT.distance() - 10) < 1.0, PLANT.distance()
+    ok = await r.turn_angle('left', -90, 150)
+    assert ok and abs(PLANT.heading + 90) < 2, PLANT.heading
+    assert await r.move_distance('forward', 10, 0) is True and abs(PLANT.distance() - 10) < 1.0
+    try:
+        await r.move_distance('left', 10, 50)
+        raise AssertionError('direction not checked')
+    except ValueError:
+        pass
+
+
+async def t_readings(out):
+    r = new_robot()
+    await r.setup()
+    await r.move_distance('forward', 20, 50)
+    await r.turn_angle('right', 90, 50)
+    assert abs(r.distance() - 20) < 1.0 and abs(r.angle() - 90) < 2.0, (r.distance(), r.angle())
+    r.reset_distance_angle()
+    assert r.distance() == 0 and r.angle() == 0
+    await r.move_distance('backward', 10, 50)
+    assert abs(r.distance() + 10) < 1.0
+    # heading is kept while idle (bias tracking does not eat a real heading)
+    a = r.angle()
+    await asyncio.sleep_ms(3000)
+    assert abs(r.angle() - a) < 0.5, (a, r.angle())
+
+
+async def t_square_closes(out):
+    r = new_robot()
+    await r.setup()
+    for _ in range(4):
+        await r.move_distance('forward', 30, 50)
+        await r.turn_angle('right', 90, 50)
+    assert abs(PLANT.x) < 3 and abs(PLANT.y) < 3, (PLANT.x, PLANT.y)
+    h = (PLANT.heading + 180) % 360 - 180
+    assert abs(h) < 2, PLANT.heading
+    return 'về lệch (%.2f; %.2f) cm, hướng %.2f độ' % (PLANT.x, PLANT.y, h)
+
+
+async def t_i2c_lost(out):
+    r = new_robot()
+    await r.setup()
+    task = asyncio.create_task(r.move_distance('forward', 100, 50))
+    await asyncio.sleep_ms(300)
+    PLANT.i2c_fail = True
+    await asyncio.sleep_ms(500)
+    PLANT.i2c_fail = False
+    await asyncio.sleep_ms(400)
+    assert task.done(), 'command did not end after losing the driver'
+    assert 'mất kết nối' in out.text() or r.last_result in ('i2c', 'error'), r.last_result
+
+
+async def t_low_battery(out):
+    # weak battery: less speed per duty and heavier start (Q18: same limits as a full battery)
+    r = new_robot()
+    PLANT.battery = 0.75
+    PLANT.stiction = [36.0, 34.0]
+    await r.setup()
+    ok = await r.move_distance('forward', 30, 50)
+    d30 = PLANT.distance()
+    assert ok and abs(d30 - 30) < 1.0, d30
+    h0 = PLANT.heading
+    ok = await r.turn_angle('right', 90, 50)
+    t90 = PLANT.heading - h0
+    assert ok and abs(t90 - 90) < 2.0, t90
+    r.log = []
+    ok = await r.move_time('forward', 4, 1)
+    wl = wheel_still_max_ms(r.log, 1)
+    wr = wheel_still_max_ms(r.log, 2)
+    assert wl < 1000 and wr < 1000, (wl, wr)
+    return '30 cm: %.2f; quay 90: %.2f; tốc độ 1 đứng tối đa %d/%d ms' % (d30, t90, wl, wr)
+
+
+async def t_repeated_continuous(out):
+    # move() / set_wheels() called again and again in a loop (line following) must not restart from 0
+    res = []
+    dist = {}
+    for period in (None, 25, 100):
+        r = new_robot()
+        await r.setup()
+        d0 = PLANT.distance()
+        t0 = time.ticks_ms()
+        if period is None:
+            await r.move('forward', 50)
+            await asyncio.sleep_ms(2000)
+        else:
+            while time.ticks_ms() - t0 < 2000:
+                await r.move('forward', 50)
+                await asyncio.sleep_ms(period)
+        dist[period] = PLANT.distance() - d0
+        assert abs(PLANT.y) < 1.0 and abs(PLANT.heading) < 2.0, (period, PLANT.y, PLANT.heading)
+        await r.stop()
+    for period in (25, 100):
+        assert dist[period] > 0.95 * dist[None], dist
+    res.append('tới 50 trong 2 s: một lần %.1f cm, gọi mỗi 25 ms %.1f cm' % (dist[None], dist[25]))
+    # line following style: alternate wheel speeds every 50 ms
+    r = new_robot()
+    await r.setup()
+    d0 = PLANT.distance()
+    t0 = time.ticks_ms()
+    k = 0
+    while time.ticks_ms() - t0 < 2000:
+        k += 1
+        await (r.set_wheels(50, 30) if k % 2 else r.set_wheels(30, 50))
+        await asyncio.sleep_ms(50)
+    d = PLANT.distance() - d0
+    assert d > 0.6 * dist[None], d
+    res.append('set_wheels xen kẽ mỗi 50 ms %.1f cm' % d)
+    # forward / turn left alternating (Rover-style line follow) keeps moving and the loop does not restart
+    gen = r._gen
+    await r.move('forward', 40)
+    for _ in range(20):
+        await r.move('left', 40)
+        await asyncio.sleep_ms(40)
+        await r.move('forward', 40)
+        await asyncio.sleep_ms(40)
+    assert r._gen == gen, 'a new control task was started'
+    await r.stop()
+    await asyncio.sleep_ms(300)
+    assert PLANT.u == [0, 0] and abs(PLANT.w[0]) < 1
+    return '; '.join(res)
+
+
+async def t_i2c_write_error(out):
+    # one failed I2C write must end the command (False), never raise into the student's program
+    r = new_robot()
+    await r.setup()
+    orig = FakeDriver.set_motors
+    calls = [0]
+
+    def flaky(self, mask, speed):
+        calls[0] += 1
+        if calls[0] == 30:
+            raise OSError(19)
+        return orig(self, mask, speed)
+
+    FakeDriver.set_motors = flaky
+    try:
+        ok = await r.move_distance('forward', 30, 50)
+        calls[0] = 0
+        ok2 = await r.turn_angle('right', 90, 50)
+    finally:
+        FakeDriver.set_motors = orig
+    assert ok is False and ok2 is False and r.last_result == 'i2c', (ok, ok2, r.last_result)
+    assert 'lỗi kết nối' in out.text()
+    assert await r.move_distance('forward', 10, 50)
+
+
+async def t_restart_without_reset(out):
+    # the app runs the program again without a reset: the old gyro task is gone, setup() must start a new one
+    r = new_robot()
+    await r.setup()
+    r._bg.cancel()
+    await asyncio.sleep_ms(700)
+    await r.setup()
+    beat = r._bg_beat
+    await asyncio.sleep_ms(100)
+    assert r._bg_beat != beat, 'no gyro task after the second setup()'
+    ok = await r.turn_angle('right', 90, 50)
+    assert ok and abs(r.angle() - 90) < 3, r.angle()
+
+
+TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
+         t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
+         t_wheels_and_stop, t_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
+         t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
+
+
+async def run_all(names):
+    failed = 0
+    for t in TESTS:
+        if names and t.__name__ not in names:
+            continue
+        out = Out()
+        t0 = time.monotonic()
+        try:
+            with contextlib.redirect_stdout(out):
+                note = await asyncio.wait_for(t(out), 120)
+            print('PASS %-30s %5.1f s  %s' % (t.__name__, time.monotonic() - t0, note or ''))
+        except Exception as e:
+            failed += 1
+            print('FAIL %-30s %r' % (t.__name__, e))
+            print('     log:', out.text().strip().replace('\n', ' | ')[:600])
+        # let background tasks of this robot die with it
+        for task in asyncio.all_tasks():
+            if task is not asyncio.current_task():
+                task.cancel()
+        await asyncio.sleep(0.01)
+    print('%d failed' % failed)
+    return failed
+
+
+if __name__ == '__main__':
+    loop = VirtualLoop()
+    asyncio.set_event_loop(loop)
+    sys.exit(1 if loop.run_until_complete(run_all(sys.argv[1:])) else 0)
