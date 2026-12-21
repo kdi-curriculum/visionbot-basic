@@ -165,7 +165,7 @@ class Link:
                 for item in str(d.get("d", "")).split(";"):
                     v = item.split(",")
                     if len(v) == 6:
-                        rows.append((int(v[0]), float(v[1]), float(v[2]), float(v[3]), int(v[4]), int(v[5])))
+                        rows.append((int(v[0]), float(v[1]), float(v[2]), float(v[3]), float(v[4]), float(v[5])))
             elif d.get("trace") == "end":
                 return rows if want is not None and len(rows) == want else None
         return None
@@ -210,7 +210,7 @@ def save_trace(rows, path=None):
     with open(path, "w", encoding="utf-8") as f:
         f.write("ms,left_deg,right_deg,heading_deg,duty_left,duty_right\n")
         for r in rows:
-            f.write("%d,%.1f,%.1f,%.2f,%d,%d\n" % r)
+            f.write("%d,%.1f,%.1f,%.2f,%.1f,%.1f\n" % r)
     _say("   trace: %d dòng -> %s" % (len(rows), path))
     return path
 

@@ -74,7 +74,7 @@ async def _send_trace():
     k = 0
     buf = ''
     for row in rows:
-        item = '%d,%.1f,%.1f,%.2f,%d,%d' % row
+        item = '%d,%.1f,%.1f,%.2f,%.1f,%.1f' % row
         if buf and len(buf) + len(item) > 160:
             k += 1
             _send('KQ tr=%d d=%s' % (k, buf))

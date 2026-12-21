@@ -88,6 +88,15 @@ class Plant:
         # speed of a wheel turning backward / forward at the same duty (robot 21/12: in a turn in place the wheel
         # turning backward went 245-380 deg while the one turning forward went 500-530 deg)
         self.reverse_gain = 1.0
+        # robot 21/12 (tests/sim_smooth.py plant 'robot'): 0 = each wheel alone with 0.06 s
+        self.tau_lin = 0.0
+        self.tau_yaw = 0.0
+        self.tau_one = 0.0           # one wheel driven while the other stands (0: 0.06 s)
+        self.rise_s = 0.0            # s: duty reaches full effect this long after switching on (0: at once)
+        self.on_s = [0.0, 0.0]
+        self.curve_a = None          # (left, right) deg/s per sqrt(% above kinetic); None: linear model
+        self.delay_s = 0.0           # duty reaches the motor this late (driver MCU, I2C)
+        self.pending = []
         self.full = [1650.0, 1500.0]  # deg/s at 100% (left wheel ~10% faster, as measured 29/11)
         self.battery = 1.0
         self.blocked = [False, False]
@@ -148,28 +157,65 @@ class Plant:
             self.grip_stall_ms = 0.0
 
     def _integrate(self, dt):
+        while self.pending and self.pending[0][0] <= self.t:   # duty sent delay_s ago reaches the motor now
+            _, i, speed = self.pending.pop(0)
+            self.u[i] = speed
+        acc = [0.0, 0.0]
+        free = [False, False]
         for i in range(2):
             u = self.u[i]
+            if self.rise_s:
+                # motor current builds up over rise_s after the duty goes from 0 to on (winding inductance)
+                if u == 0:
+                    self.on_s[i] = 0.0
+                else:
+                    self.on_s[i] += dt
+                    u *= min(1.0, self.on_s[i] / self.rise_s)
             w = self.w[i]
             if self.blocked[i]:
                 self.w[i] = 0.0
                 continue
             if self.brake[i]:
-                w += (0 - w) * min(1, dt / 0.01)
+                acc[i] = (0 - w) / 0.01
             elif abs(u) < self.stiction[i] and abs(w) < 5:
-                w = 0.0
+                self.w[i] = 0.0
+                continue
             elif u == 0:
-                w += (0 - w) * min(1, dt / 0.03)  # 13/10: wheel coasts ~30 deg after power off
+                acc[i] = (0 - w) / 0.03  # 13/10: wheel coasts ~30 deg after power off
             else:
                 kin = self.kinetic[i]
                 if self.stribeck_dps > 0:
                     kin += (self.stiction[i] - kin) * math.exp(-abs(w) / self.stribeck_dps)
-                target = math.copysign(max(0.0, abs(u) - kin) / 80 * self.full[i] * self.battery, u)
+                if self.curve_a:
+                    # robot 21/12: speed grows with the square root of the duty above the kinetic friction
+                    # (29/11: 35% -> 690 deg/s, 40% -> 828; 21/12 trace: 30% -> about 250, 33% -> about 600)
+                    target = math.copysign(self.curve_a[i] * math.sqrt(max(0.0, abs(u) - kin)) * self.battery, u)
+                else:
+                    target = math.copysign(max(0.0, abs(u) - kin) / 80 * self.full[i] * self.battery, u)
                 if u * self.sign[i] < 0:
                     target *= self.reverse_gain   # wheel turning backward (robot frame)
-                w += (target - w) * min(1, dt / 0.06)
-            self.w[i] = w
-            self.th[i] += w * dt
+                acc[i] = (target - w) / 0.06
+                free[i] = True
+        if self.tau_lin and free[0] and free[1]:
+            # both wheels driven: the body couples them. Moving together (robot mass) responds with tau_lin,
+            # turning against each other (yaw inertia) with tau_yaw, instead of 0.06 s for each wheel alone.
+            a_l = acc[0] * self.sign[0]
+            a_r = acc[1] * self.sign[1]
+            c = (a_l + a_r) / 2 * 0.06 / self.tau_lin
+            d = (a_l - a_r) / 2 * 0.06 / self.tau_yaw
+            acc = [(c + d) * self.sign[0], (c - d) * self.sign[1]]
+        elif self.tau_one and free[0] != free[1]:
+            # one wheel driven, the other one stands: the driven wheel turns the body around the standing one
+            i = 0 if free[0] else 1
+            acc[i] *= 0.06 / self.tau_one
+        for i in range(2):
+            if acc[i]:
+                w = self.w[i]
+                nw = w + acc[i] * dt
+                if (self.brake[i] or self.u[i] == 0) and nw * w < 0:
+                    nw = 0.0
+                self.w[i] = nw
+            self.th[i] += self.w[i] * dt
         vl = self.w[0] * self.sign[0]
         vr = self.w[1] * self.sign[1]
         spin = abs(vl - vr) / (abs(vl) + abs(vr) + 1e-6)
@@ -206,10 +252,27 @@ class FakeDriver:
             raise OSError(5)
         speed = max(-100, min(100, int(speed)))
         for i in _idx(mask):
-            PLANT.u[i] = speed
             PLANT.brake[i] = False
+            if PLANT.delay_s:
+                PLANT.pending.append((PLANT.t + int(PLANT.delay_s * 1e6), i, speed))
+            else:
+                PLANT.u[i] = speed
         if mask & 8:
             PLANT.grip_u = speed
+
+    def set_motors_fine(self, mask, duty):
+        # like the driver register: duty x 10, M1/M2/E1/E2 only
+        i2c_cost()
+        PLANT.step()
+        if PLANT.i2c_fail:
+            raise OSError(5)
+        duty = round(max(-100.0, min(100.0, duty)) * 10) / 10
+        for i in _idx(mask):
+            PLANT.brake[i] = False
+            if PLANT.delay_s:
+                PLANT.pending.append((PLANT.t + int(PLANT.delay_s * 1e6), i, duty))
+            else:
+                PLANT.u[i] = duty
 
     def stop(self, mask=63):
         self.set_motors(mask, 0)
@@ -226,6 +289,7 @@ class FakeDriver:
     def brake(self, mask=63):
         i2c_cost()
         PLANT.step()
+        PLANT.pending = [x for x in PLANT.pending if x[1] not in _idx(mask)]
         for i in _idx(mask):
             PLANT.u[i] = 0
             PLANT.brake[i] = True
@@ -785,21 +849,26 @@ async def t_i2c_write_error(out):
     r = new_robot()
     await r.setup()
     orig = FakeDriver.set_motors
+    orig_fine = FakeDriver.set_motors_fine
     calls = [0]
 
-    def flaky(self, mask, speed):
-        calls[0] += 1
-        if calls[0] == 30:
-            raise OSError(19)
-        return orig(self, mask, speed)
+    def wrap(f):
+        def flaky(self, mask, speed):
+            calls[0] += 1
+            if calls[0] == 30:
+                raise OSError(19)
+            return f(self, mask, speed)
+        return flaky
 
-    FakeDriver.set_motors = flaky
+    FakeDriver.set_motors = wrap(orig)
+    FakeDriver.set_motors_fine = wrap(orig_fine)
     try:
         ok = await r.move_distance('forward', 30, 50)
         calls[0] = 0
         ok2 = await r.turn_angle('right', 90, 50)
     finally:
         FakeDriver.set_motors = orig
+        FakeDriver.set_motors_fine = orig_fine
     assert ok is False and ok2 is False and r.last_result == 'i2c', (ok, ok2, r.last_result)
     assert 'lỗi kết nối' in out.text()
     assert await r.move_distance('forward', 10, 50)
