@@ -11,7 +11,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`vbot.py`](../vbot.py) | Lớp `VisionBot` và đối tượng dùng sẵn `robot`. Tên khác `visionbot.py` của Thuận để nạp chung không ghi đè |
 | [`vbot_mdv2.py`](../vbot_mdv2.py) | Driver động cơ V2, chép từ `visionbot_espcam/mdv2.py` nhánh `fix/motion-control` (13293a1). Chỉ đổi phần import: không cần `constants.py` và `utility.translate` của Thuận, nên chạy được khi chưa cài thư viện của Thuận. Hằng cổng (`E1`, `M4`...) là số nguyên thường, không dùng `const()` |
 | [`vbot_imu.py`](../vbot_imu.py) | Đọc MPU6050 tối giản: gyro Z và gia tốc kế, đặt lọc 44 Hz, thang ±1000 độ/giây như `rnd/tools/main_ble.py` |
-| [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (19 bài) |
+| [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
 | [`tools/robot_bench.py`](../tools/robot_bench.py) | Chương trình phía robot nhận lệnh đo qua BLE |
@@ -70,7 +70,11 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 
 **Bánh bị chặn (Q3).** Bánh tụt sau tham chiếu từ 15 độ mà 2 giây không quay thêm 5 độ: phanh, nhả, in `VisionBot: dừng vì bánh trái bị chặn (2.0 giây không quay)`. Mỗi lệnh có điểm kết thúc còn có giới hạn thời gian: gấp đôi thời gian dự tính + 3 giây.
 
-**Dừng, thay lệnh (Q14).** Mỗi lệnh mới hay `stop()` tăng một số thế hệ; vòng điều khiển cũ thấy số đổi thì thoát ngay và không chạm động cơ nữa. Vì vậy `stop()` gọi từ task khác (khối "khi nhấn nút BOOT") cắt được lệnh đang chờ; lệnh bị cắt trả `False` và chương trình chạy tiếp khối sau. Lệnh không chờ chạy trong một task nền; lệnh mới làm task đó tự thoát.
+**Dừng, thay lệnh (Q14).** Mỗi lệnh mới hay `stop()` tăng một số thế hệ; vòng điều khiển cũ thấy số đổi thì thoát ngay và không chạm động cơ nữa. Vì vậy `stop()` gọi từ task khác (khối "khi nhấn nút BOOT") cắt được lệnh đang chờ; lệnh bị cắt trả `False` và chương trình chạy tiếp khối sau. Lệnh không chờ (`move`, `set_wheels`) chạy trong một task nền dùng chung. Gọi lại khi task đó còn chạy (vòng lặp dò line gọi "di chuyển tới" hay "bánh trái _ bánh phải _" mỗi vài chục ms) thì chỉ đổi tốc độ đích, bánh chuyển dần sang tốc độ mới, không khởi động lại từ 0. Đổi giữa đi thẳng và quay cũng vậy; khi đi thẳng thì gyro giữ hướng. Lệnh có điểm kết thúc hay `stop()` làm task đó tự thoát.
+
+**Lỗi I2C (sau review 21/12).** Một lần ghi I2C lỗi (dây lỏng) làm lệnh đang chạy kết thúc: tắt động cơ, in `VisionBot: dừng vì lỗi kết nối với mạch động cơ (...)`, lệnh trả `False`, `last_result` là `i2c`. Không ném lỗi vào chương trình HS.
+
+**Chạy lại chương trình không reset.** Task đọc góc nền báo "còn sống" mỗi vòng; `setup()` thấy nó ngừng quá 0,5 giây thì tạo task mới, và bật lại bộ lọc 44 Hz của MPU6050 (lệnh càng bị cắt giữa chừng có thể để tắt).
 
 **Khởi tạo (Q5).** `setup()` tạo driver, đặt chiều bánh phải ngược bánh trái (theo bên, không theo cổng), hiệu chỉnh gyro 1 giây với LED vàng (`neopix.show(0, ...)` của `yolo_uno`), xong thì LED xanh 0,2 giây. Trong lúc hiệu chỉnh mà robot bị động (độ lệch chuẩn gyro từ 0,5 độ/giây hay dao động từ 4 độ/giây) thì in nhắc, LED đỏ, hiệu chỉnh lại (tối đa 4 lần). Khi robot đứng yên quá 0,5 giây giữa các lệnh, thư viện tự theo dõi độ lệch gyro và không cộng phần nhiễu nhỏ hơn 0,5 độ/giây vào góc. Chưa gọi `setup()` mà gọi lệnh di chuyển thì in `VisionBot: chưa có khối khởi tạo, tự khởi tạo (bánh trái E1, bánh phải E2)` rồi tự khởi tạo.
 
@@ -117,7 +121,7 @@ for f in vbot.py vbot_mdv2.py vbot_imu.py tools/robot_bench.py; do .venv/bin/mpy
 python3 tools/vbot_link.py bundle > /dev/shm/bundle.py && .venv/bin/mpy-cross -o /dev/shm/bundle.mpy /dev/shm/bundle.py
 ```
 
-**Mô phỏng logic** (`nice -n 10 python3 tests/sim_motion.py`, khoảng 1 giây): giả driver, encoder (1.152 xung/vòng), gyro (nhiễu, lệch 37 LSB) bằng mô hình thô: ma sát nghỉ 31/29%, bánh trái mạnh hơn 10%, quay tại chỗ trượt (2,4 độ bánh mỗi độ robot), quán tính robot. Đồng hồ ảo: thời gian chỉ chạy khi mọi task ngủ, cộng 0,4 ms mỗi lần đọc ghi I2C, nên kết quả lặp lại được, không phụ thuộc tải máy. **19/19 bài đạt:**
+**Mô phỏng logic** (`nice -n 10 python3 tests/sim_motion.py`, khoảng 1 giây): giả driver, encoder (1.152 xung/vòng), gyro (nhiễu, lệch 37 LSB) bằng mô hình thô: ma sát nghỉ 31/29%, bánh trái mạnh hơn 10%, quay tại chỗ trượt (2,4 độ bánh mỗi độ robot), quán tính robot. Đồng hồ ảo: thời gian chỉ chạy khi mọi task ngủ, cộng 0,4 ms mỗi lần đọc ghi I2C, nên kết quả lặp lại được, không phụ thuộc tải máy. **22/22 bài đạt** (19 bài dưới đây, cộng 3 bài thêm sau review 21/12: `t_repeated_continuous` gọi `move` mỗi 25 ms đi 59,5 cm trong 2 giây so với 59,1 cm khi gọi một lần, `set_wheels` xen kẽ mỗi 50 ms đi 40,8 cm; `t_i2c_write_error` một lần ghi lỗi thì lệnh trả `False`; `t_restart_without_reset`):
 
 | Bài | Kiểm | Kết quả trên mô hình |
 |---|---|---|

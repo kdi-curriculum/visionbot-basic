@@ -53,6 +53,14 @@ time.ticks_ms = lambda: sim_us() // 1000
 time.ticks_diff = lambda a, b: a - b
 
 
+def _advance_us(us):
+    VT[0] += us / 1e6
+
+
+time.sleep_us = _advance_us                       # blocking waits of the sensor code move the clock
+time.sleep_ms = lambda ms: _advance_us(ms * 1000)
+
+
 async def _sleep_ms(ms):
     await asyncio.sleep(ms / 1000)
 
@@ -86,6 +94,16 @@ class Plant:
         self.shake_until = 0
         self.sign = [1, -1]
         self.i2c_fail = False
+        # gripper on M4 (rnd/README.md 13/10: + opens; open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash)
+        self.grip_u = 0.0
+        self.grip_pos = 0.0          # 0 closed .. 1 open
+        self.grip_dir = 0            # direction of the last motion (backlash when it changes)
+        self.grip_slack = 0.0        # s of backlash still to take up
+        self.grip_travel_s = 1.6     # full stroke at 60% duty
+        self.grip_object = None      # closing stops here (an object between the jaws), e.g. 0.4
+        self.grip_vib = 0.0          # current accelerometer std (g)
+        self.grip_stall_ms = 0.0     # time spent pressing at an end
+        self.filter_on = True
 
     def step(self):
         now = sim_us()
@@ -93,6 +111,33 @@ class Plant:
             dt_us = min(1000, now - self.t)
             self.t += dt_us
             self._integrate(dt_us / 1e6)
+            self._grip(dt_us / 1e6)
+
+    def _grip(self, dt):
+        u = self.grip_u
+        if abs(u) < 25:
+            self.grip_vib = 0.003
+            self.grip_stall_ms = 0.0
+            return
+        d = 1 if u > 0 else -1
+        if d != self.grip_dir:
+            self.grip_dir = d
+            self.grip_slack = 0.45
+        if self.grip_slack > 0:
+            self.grip_slack -= dt
+            self.grip_vib = 0.03         # motor spins freely through the backlash
+            return
+        rate = (abs(u) - 20) / 40 / self.grip_travel_s * self.battery
+        lo = self.grip_object if (d < 0 and self.grip_object is not None) else 0.0
+        new = self.grip_pos + d * rate * dt
+        if new >= 1.0 or new <= lo:
+            self.grip_pos = 1.0 if new >= 1.0 else lo
+            self.grip_vib = 0.006        # pressing: 0.004..0.008 g (13/10)
+            self.grip_stall_ms += dt * 1000
+        else:
+            self.grip_pos = new
+            self.grip_vib = 0.02 + 0.01 * random.random()
+            self.grip_stall_ms = 0.0
 
     def _integrate(self, dt):
         for i in range(2):
@@ -148,9 +193,16 @@ class FakeDriver:
         for i in _idx(mask):
             PLANT.u[i] = speed
             PLANT.brake[i] = False
+        if mask & 8:
+            PLANT.grip_u = speed
 
     def stop(self, mask=63):
         self.set_motors(mask, 0)
+
+    def _stop_esp(self, mask):
+        # M3/M4 pins on the ESP32 itself: works without the I2C bus (vbot_mdv2.py)
+        if mask & 8:
+            PLANT.grip_u = 0
 
     def battery(self):
         i2c_cost()
@@ -162,6 +214,8 @@ class FakeDriver:
         for i in _idx(mask):
             PLANT.u[i] = 0
             PLANT.brake[i] = True
+        if mask & 8:
+            PLANT.grip_u = 0
 
     def get_encoder(self, motors=63):
         i2c_cost(2)
@@ -183,11 +237,28 @@ class FakeImu:
             noise += random.gauss(0, 200)
         return int(round(-PLANT.rot * LSB + PLANT.bias + noise))
 
+    def set_filter(self, on):
+        i2c_cost()
+        PLANT.filter_on = bool(on)
+
+    def accel_raw(self):
+        i2c_cost(0.6)
+        PLANT.step()
+        std = PLANT.grip_vib * (0.35 if PLANT.filter_on else 1.0)
+        z = 16384 * (1 + random.gauss(0, std))
+        return int(random.gauss(0, 30)), int(random.gauss(0, 30)), int(z)
+
 
 sys.modules['vbot_mdv2'] = types.SimpleNamespace(MotorDriverV2=FakeDriver)
-sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB)
+sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB, ACCEL_LSB_PER_G=16384)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_machine  # noqa: E402
+fake_machine.install(sim_us, _advance_us, i2c_cost)
 
 import vbot  # noqa: E402
+import vbot_sensors  # noqa: E402
+
+CONFIG_PATH = '/dev/shm/vbot_sim_config_%d.json' % os.getpid()
 
 
 class Out(io.StringIO):
@@ -199,6 +270,13 @@ def new_robot():
     global PLANT
     PLANT = Plant()
     random.seed(1)
+    fake_machine.reset()
+    vbot_sensors._i2c[0] = None
+    vbot_sensors.CONFIG_PATH = CONFIG_PATH
+    try:
+        os.remove(CONFIG_PATH)
+    except OSError:
+        pass
     return vbot.VisionBot()
 
 
@@ -527,10 +605,99 @@ async def t_low_battery(out):
     return '30 cm: %.2f; quay 90: %.2f; tốc độ 1 đứng tối đa %d/%d ms' % (d30, t90, wl, wr)
 
 
+async def t_repeated_continuous(out):
+    # move() / set_wheels() called again and again in a loop (line following) must not restart from 0
+    res = []
+    dist = {}
+    for period in (None, 25, 100):
+        r = new_robot()
+        await r.setup()
+        d0 = PLANT.distance()
+        t0 = time.ticks_ms()
+        if period is None:
+            await r.move('forward', 50)
+            await asyncio.sleep_ms(2000)
+        else:
+            while time.ticks_ms() - t0 < 2000:
+                await r.move('forward', 50)
+                await asyncio.sleep_ms(period)
+        dist[period] = PLANT.distance() - d0
+        assert abs(PLANT.y) < 1.0 and abs(PLANT.heading) < 2.0, (period, PLANT.y, PLANT.heading)
+        await r.stop()
+    for period in (25, 100):
+        assert dist[period] > 0.95 * dist[None], dist
+    res.append('tới 50 trong 2 s: một lần %.1f cm, gọi mỗi 25 ms %.1f cm' % (dist[None], dist[25]))
+    # line following style: alternate wheel speeds every 50 ms
+    r = new_robot()
+    await r.setup()
+    d0 = PLANT.distance()
+    t0 = time.ticks_ms()
+    k = 0
+    while time.ticks_ms() - t0 < 2000:
+        k += 1
+        await (r.set_wheels(50, 30) if k % 2 else r.set_wheels(30, 50))
+        await asyncio.sleep_ms(50)
+    d = PLANT.distance() - d0
+    assert d > 0.6 * dist[None], d
+    res.append('set_wheels xen kẽ mỗi 50 ms %.1f cm' % d)
+    # forward / turn left alternating (Rover-style line follow) keeps moving and the loop does not restart
+    gen = r._gen
+    await r.move('forward', 40)
+    for _ in range(20):
+        await r.move('left', 40)
+        await asyncio.sleep_ms(40)
+        await r.move('forward', 40)
+        await asyncio.sleep_ms(40)
+    assert r._gen == gen, 'a new control task was started'
+    await r.stop()
+    await asyncio.sleep_ms(300)
+    assert PLANT.u == [0, 0] and abs(PLANT.w[0]) < 1
+    return '; '.join(res)
+
+
+async def t_i2c_write_error(out):
+    # one failed I2C write must end the command (False), never raise into the student's program
+    r = new_robot()
+    await r.setup()
+    orig = FakeDriver.set_motors
+    calls = [0]
+
+    def flaky(self, mask, speed):
+        calls[0] += 1
+        if calls[0] == 30:
+            raise OSError(19)
+        return orig(self, mask, speed)
+
+    FakeDriver.set_motors = flaky
+    try:
+        ok = await r.move_distance('forward', 30, 50)
+        calls[0] = 0
+        ok2 = await r.turn_angle('right', 90, 50)
+    finally:
+        FakeDriver.set_motors = orig
+    assert ok is False and ok2 is False and r.last_result == 'i2c', (ok, ok2, r.last_result)
+    assert 'lỗi kết nối' in out.text()
+    assert await r.move_distance('forward', 10, 50)
+
+
+async def t_restart_without_reset(out):
+    # the app runs the program again without a reset: the old gyro task is gone, setup() must start a new one
+    r = new_robot()
+    await r.setup()
+    r._bg.cancel()
+    await asyncio.sleep_ms(700)
+    await r.setup()
+    beat = r._bg_beat
+    await asyncio.sleep_ms(100)
+    assert r._bg_beat != beat, 'no gyro task after the second setup()'
+    ok = await r.turn_angle('right', 90, 50)
+    assert ok and abs(r.angle() - 90) < 3, r.angle()
+
+
 TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
          t_wheels_and_stop, t_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
-         t_square_closes, t_i2c_lost, t_low_battery]
+         t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
 
 
 async def run_all(names):

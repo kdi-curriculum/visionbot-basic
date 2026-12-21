@@ -25,7 +25,7 @@ import tokenize
 TX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 RX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUNDLE_FILES = ["vbot_mdv2.py", "vbot_imu.py", "vbot.py", os.path.join("tools", "robot_bench.py")]
+BUNDLE_FILES = ["vbot_mdv2.py", "vbot_imu.py", "vbot_sensors.py", "vbot.py", os.path.join("tools", "robot_bench.py")]
 
 
 def strip_source(src):
