@@ -2,7 +2,7 @@
 
 Extension OhStem của thư viện `visionbot-basic`: một nhóm khối VISION BOT gồm 18 khối, sinh Python gọi `vbot.py` (bước 1 và 2). Thiết kế theo `docs/decisions.md`: Q4, Q5 (khởi tạo), Q6, Q7 (di chuyển, khối đọc số), Q8 đến Q12 (càng, line, siêu âm, màu), Q13 (toolbox), Q14 (chờ và dừng), Q15 (thang tốc độ).
 
-**Trạng thái (21/12/2026): chưa cài vào app, chưa chạy trên robot.** Đã kiểm bằng Blockly chạy trên Node (bản 9 và 12), `mpy-cross` 1.26 và mô phỏng CPython.
+**Trạng thái (22/12/2026): đã cài vào app từ `main`, đã chạy một phần trên robot.** Tối 21/12 app OhStem cài extension ở `main` dc94ab1 (nhật kí không ghi cài bằng link hay zip), nạp 4 file Python qua BLE (khoảng 5 phút), chạy các chương trình dò line dùng khối khởi tạo, đi N cm, quay N độ, chạy mãi, bánh trái/phải, dừng, line so mẫu và đọc một mắt. Chưa chạy bằng khối: đi N giây, càng, siêu âm, màu, sự kiện nút BOOT. Ngoài ra đã kiểm bằng Blockly chạy trên Node (bản 9 và 12), `mpy-cross` 1.26 và mô phỏng CPython. Bảng chi tiết: `docs/completeness.md`.
 
 ## File
 
@@ -89,7 +89,7 @@ nice -n 10 python3 tests/sim_blocks.py
 - Nhóm VISION BOT hiện đủ 18 khối, 5 nhãn mục, icon data URI hiện ở đầu mỗi khối, giá trị mẫu 50, 30, 90, 2 đúng. App dùng Blockly 8.0.1.
 - Dựng chương trình dưới "khi Yolo UNO khởi động" rồi lấy Python app sinh ra: lưu ở [`tests/ohstem_program.py`](../tests/ohstem_program.py). Khung thật của app là `async def setup()` + `async def main()` + `run_loop(main())`, có `from yolo_uno import *`. `mpy-cross` dịch được; `python3 tests/sim_blocks.py --ohstem` chạy được trên mô phỏng (đi 30 cm, quay, đóng càng, đi tới khi siêu âm dưới 20 cm thì dừng ở 41,6 cm, học màu rồi so).
 - Vòng "lặp lại cho đến khi" trong app sinh `await asleep_ms(25)`: bản ghi đè nạp sau cùng thắng, ở đây là của Thuận vì cài cả hai extension; kết quả tương đương.
-- **Còn lỗi nhỏ:** ô nhóm VISION BOT trong danh sách nhóm không có icon robot (khối vẫn có icon). Thêm `id="vbot"` vào `<category>` chưa sửa được. Có thể do app chỉ gắn icon cho extension cài từ GitHub, hay do trùng tên với nhóm VISION BOT của Thuận; kiểm lại sau khi merge vào `main` và cài bằng link.
+- **Còn lỗi nhỏ:** ô nhóm VISION BOT trong danh sách nhóm không có icon robot (khối vẫn có icon). Thêm `id="vbot"` vào `<category>` chưa sửa được. Có thể do app chỉ gắn icon cho extension cài từ GitHub, hay do trùng tên với nhóm VISION BOT của Thuận. Lượt chạy 21/12 không ghi lại ô nhóm có icon hay không: lần sau cài bằng link từ `main` thì xem lại.
 - Cài chung với extension của Thuận thì danh sách có hai nhóm cùng tên VISION BOT (của Thuận màu xanh đậm `#143894`, của thư viện này màu xanh mòng két), dễ nhầm. Đổi tên nhóm là đổi thứ HS thấy, chờ Thắng chốt.
 
 ## Thử trên robot

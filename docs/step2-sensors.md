@@ -2,7 +2,7 @@
 
 Càng kẹp M4, cảm biến line 5 mắt, siêu âm và cảm biến màu cho thư viện `visionbot-basic`. Thiết kế theo `docs/decisions.md`: Q5 (tự khởi tạo), Q8, Q9 (càng), Q10 (line), Q11 (siêu âm), Q12 (màu), Q14 (chờ và dừng), Q17 (bộ đo).
 
-**Trạng thái (21/12/2026): chưa chạy trên robot.** Máy chủ không nối được robot; đã kiểm bằng `mpy-cross` 1.26 và mô phỏng CPython. Phần đo trên robot ở mục "Thử trên robot".
+**Trạng thái (22/12/2026): line 5 mắt đã chạy trên robot; càng, siêu âm, màu chưa chạy.** Tối 21/12 robot chạy nhiều lượt dò line bằng khối trong app OhStem (code `main` dc94ab1): số thô trên sa bàn là nền khoảng 3.900, vạch đen 2.100 đến 2.600, nên ngưỡng 3.000 dùng được. Bộ đo bước 2 (`run_tests.py --step 2`) chưa chạy. Ngoài ra đã kiểm bằng `mpy-cross` 1.26 và mô phỏng CPython. Phần đo trên robot ở mục "Thử trên robot".
 
 ## File
 
@@ -181,5 +181,5 @@ CSV: `results/q17s2_<ngày>_<giờ>_<full|low>.csv`, cùng cột với bước 1
 
 - Ngưỡng rung 0,009 g mới đo trên một robot (Q8).
 - Bảng màu có sẵn là số của Thuận, chưa đo với đèn trắng và giấy của sa bàn KDI.
-- Bản gộp nạp RAM tăng lên 71,7 KB; nếu robot báo `MemoryError` khi nạp thì tách bench bước 2 thành bản gộp riêng không có phần đo bước 1.
+- Bản gộp nạp RAM tăng lên 71,7 KB. Ngày 21/12 robot đã nạp được bản gộp (có `vbot_sensors.py`) qua BLE và USB-C; nếu sau này robot báo `MemoryError` thì tách bench bước 2 thành bản gộp riêng không có phần đo bước 1.
 - Đèn trắng của mạch line có thể làm đổi số đọc của mắt line: chưa biết, bench đo cả hai trạng thái.
