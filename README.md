@@ -5,3 +5,6 @@ Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng
 Thiết kế đã chốt: `docs/decisions.md`.
 
 Đang làm, chưa dùng được.
+
+- Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng, chưa chạy trên robot. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
+- Bước 2 (càng, siêu âm, màu, line) và bước 3 (khối Blockly): chưa làm.

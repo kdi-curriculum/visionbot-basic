@@ -1,0 +1,972 @@
+# visionbot-basic: motion core for the Vision Bot (Yolo UNO / ORC Control Hub, MicroPython 1.26, asyncio).
+#
+# Design: docs/decisions.md (Q3, Q5, Q6, Q7, Q14, Q15). API and test results: docs/step1-motion-core.md.
+#
+#   from vbot import *
+#   await robot.setup(E1, E2)                       # left wheel port, right wheel port
+#   await robot.move_distance('forward', 30, 50)    # waits until done
+#   await robot.turn_angle('right', 90, 50)         # waits until done
+#   await robot.move_time('left', 2, 50)            # waits until done
+#   await robot.move('forward', 50)                 # returns at once, runs until replaced or stopped
+#   await robot.set_wheels(30, -30)                 # returns at once
+#   await robot.stop()                              # brake, then release; cuts any running command
+#   robot.distance(), robot.angle(), robot.reset_distance_angle()
+#
+# Every wheel follows a reference angle on its encoder (position control, no speed PID): the reference moves
+# at the wanted speed, a wheel that falls behind gets more duty until it moves. That is what keeps speed 1-2
+# running and compensates a weak battery. Straight: encoders measure the distance, the gyro holds the heading.
+# Turn in place: encoders drive the wheels, the gyro decides when to stop (wheels slip a lot when turning).
+# Angle convention: turning right (clockwise seen from above) increases the angle.
+import asyncio
+import time
+import math
+from vbot_mdv2 import MotorDriverV2  # local import
+from vbot_imu import Mpu6050, GYRO_LSB_PER_DPS  # local import
+
+E1 = 16
+E2 = 32
+_BOTH = 48  # E1 | E2
+
+WHEEL_DIAMETER_MM = 65.0   # robot ohstem-yolo-uno-ec34, 29/11/2026 (main_ble.py used 80 mm: encoder read 20-30% long)
+WHEEL_TRACK_MM = 116.6
+TICKS_PER_REV = 1152       # 6 PPR x 48 gear ratio x 4 (driver decodes X4)
+RPM_AT_SPEED_100 = 200     # Q15: provisional, to be fixed after measuring at low battery
+DEG_S_PER_SPEED = RPM_AT_SPEED_100 * 6 / 100   # wheel deg/s for speed 1 (200 RPM = 1200 deg/s)
+
+_DIRS = {'forward': 1, 'backward': -1, 'left': -1, 'right': 1}
+
+
+def _ms():
+    return time.ticks_ms()
+
+
+def _clamp(x, lo, hi):
+    return lo if x < lo else (hi if x > hi else x)
+
+
+def _say(msg):
+    print('VisionBot: ' + msg)
+
+
+class _Wheel:
+    def __init__(self, port, sign, dead):
+        self.port = port
+        self.idx = 0 if port == E1 else 1
+        self.sign = sign          # +1 left wheel, -1 right wheel (mounted mirrored)
+        self.dead = dead          # duty (%) that just overcomes static friction on the floor
+        self.pos = 0.0            # wheel angle (deg), forward positive
+        self.ref = 0.0            # reference angle the wheel follows
+        self.boost = 0.0          # extra duty (%) grown while the wheel lags behind
+        self.prog_pos = 0.0       # stall detection: position at last progress
+        self.prog_t = 0
+        self.out = 0              # last duty sent (%)
+
+    def sync(self, now):
+        self.ref = self.pos
+        self.boost = 0.0
+        self.prog_pos = self.pos
+        self.prog_t = now
+
+
+class VisionBot:
+    def __init__(self):
+        self.p = {
+            # wheel position control
+            'dead_left': 28.0, 'dead_right': 26.0,  # % (13/10 and 29/11: floor needs 30-35% to start, left wheel heavier)
+            'kv': 0.03,            # % per wheel deg/s (main_ble.py KV)
+            'kp': 0.5,             # % per deg of position error (main_ble.py KP)
+            'boost_rate': 40.0,    # %/s added while a wheel lags more than boost_lag
+            'boost_max': 50.0,
+            'boost_lag': 3.0,      # deg
+            'hold_band': 2.0,      # deg: below this error a still reference gives 0% (no humming)
+            'lag_max': 40.0,       # deg: the reference waits when a wheel is this far behind
+            'accel': 1200.0, 'decel': 1200.0,  # wheel deg/s^2
+            'v_min': 30.0,         # wheel deg/s on the final approach
+            # straight: heading hold, wheel deg per robot deg of error (P) and per robot deg x s (I), limit.
+            # main_ble.py used P = 4 without I; here a wheel offset of 1.79 deg already turns the robot 1 deg,
+            # so P = 4 oscillated in the simulation (+-5 deg). The I term removes the steady offset caused by
+            # one wheel being stronger. To be checked on the robot (bench: "set kh 4").
+            'kh': 1.0, 'kh_i': 2.0, 'kh_max': 30.0,
+            'stall_ms': 2000,      # a lagging wheel that does not move for this long is blocked
+            # turning in place
+            'turn_ratio': 2.6,     # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
+            'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 250.0, 'turn_min_dps': 15.0,
+            'overspeed': 15.0,     # deg/s: gyro faster than the command by this much -> coast
+            'lead': 0.06,          # s: brake when remaining angle < gyro rate * lead (learned)
+            'tol': 1.0,            # deg: final angle tolerance
+            'nudge_duty': 35.0, 'nudge_duty_max': 70.0, 'nudges': 8,
+            'nudge_ms0': 30, 'nudge_ms_per_deg': 15, 'nudge_ms_max': 150,
+            'brake_ms': 150,
+        }
+        self._md = None
+        self._imu = None
+        self.left = None
+        self.right = None
+        self._ready = False
+        self._setting_up = False
+        self._bg = None
+        self._gen = 0              # command generation: a new command or stop() bumps it, older loops exit
+        self._moving = False
+        self._motion_end = 0
+        self.last_result = ''
+        self.log = None            # set to [] to record samples (bench tool)
+        # heading
+        self._gyro_ok = False
+        self._bias = 0.0           # raw LSB
+        self._heading = 0.0        # deg, clockwise positive
+        self._rate = 0.0           # deg/s, clockwise positive
+        self._goal = 0.0           # heading the robot should hold (None: take the current heading)
+        self._imu_t = 0
+        self._last_raw = None
+        self._same = 0
+        self._errs = 0
+        self._jumps = 0
+        self._good = 0
+        self._still_n = 0
+        self._still_sum = 0.0
+        self._still_sq = 0.0
+        self._fault_sim = None
+        self._lcg = 12345
+        # distance / encoder heading
+        self._raw = [0, 0]
+        self._odo0 = [0.0, 0.0]
+        self._enc_prev = None
+
+    # ------------------------------------------------------------------ setup
+
+    async def setup(self, left=E1, right=E2):
+        left = self._port(left)
+        right = self._port(right)
+        if left == right:
+            raise ValueError('VisionBot: bánh trái và bánh phải phải ở hai cổng khác nhau')
+        while self._setting_up:
+            await asyncio.sleep_ms(20)
+        self._setting_up = True
+        try:
+            self._gen += 1
+            if self._md is None:
+                self._md = MotorDriverV2()
+            self._md.stop(_BOTH)
+            self.left = _Wheel(left, 1, self.p['dead_left'])
+            self.right = _Wheel(right, -1, self.p['dead_right'])
+            self._read_wheels()
+            self._enc_prev = None
+            self._odo0 = [self.left.pos, self.right.pos]
+            if self._imu is None:
+                try:
+                    self._imu = Mpu6050()
+                except OSError:
+                    self._imu = None
+            await self._calibrate()
+            self._heading = 0.0
+            self._goal = 0.0
+            self._moving = False
+            self._motion_end = _ms()
+            if self._bg is None:
+                self._bg = asyncio.create_task(self._imu_loop())
+            self._ready = True
+        finally:
+            self._setting_up = False
+
+    def _port(self, p):
+        if p in ('E1', 'e1'):
+            return E1
+        if p in ('E2', 'e2'):
+            return E2
+        if p in (E1, E2):
+            return p
+        raise ValueError('VisionBot: cổng bánh phải là E1 hoặc E2')
+
+    async def _ensure_ready(self):
+        if self._ready:
+            return
+        if not self._setting_up:
+            _say('chưa có khối khởi tạo, tự khởi tạo (bánh trái E1, bánh phải E2)')
+            await self.setup()
+        while self._setting_up:
+            await asyncio.sleep_ms(20)
+
+    def _led(self, rgb):
+        try:
+            from yolo_uno import neopix
+            neopix.show(0, rgb)
+        except Exception:
+            pass
+
+    async def _calibrate(self):
+        # ~1 s of gyro samples while still; if the robot is moved, start again (max 4 tries).
+        self._gyro_ok = False
+        if self._imu is None:
+            _say('không thấy cảm biến góc, quay theo encoder (bù trượt %.2f)' % self.p['turn_ratio'])
+            return
+        self._led((40, 30, 0))
+        best = None
+        for attempt in range(4):
+            n = 0
+            s = 0.0
+            sq = 0.0
+            lo = 99999
+            hi = -99999
+            errs = 0
+            t0 = _ms()
+            while time.ticks_diff(_ms(), t0) < 1000:
+                try:
+                    r = self._read_gz()
+                except OSError:
+                    errs += 1
+                    if errs > 10:
+                        break
+                    await asyncio.sleep_ms(5)
+                    continue
+                n += 1
+                s += r
+                sq += r * r
+                lo = min(lo, r)
+                hi = max(hi, r)
+                await asyncio.sleep_ms(5)
+            if n < 50:
+                break
+            mean = s / n
+            std = math.sqrt(max(0.0, sq / n - mean * mean)) / GYRO_LSB_PER_DPS
+            span = (hi - lo) / GYRO_LSB_PER_DPS
+            if hi == lo:
+                break  # constant reading: frozen sensor
+            if best is None or std < best[1]:
+                best = (mean, std)
+            if std < 0.5 and span < 4:
+                break
+            _say('robot bị động khi hiệu chỉnh cảm biến góc, hiệu chỉnh lại')
+            self._led((40, 0, 0))
+            await asyncio.sleep_ms(300)
+            self._led((40, 30, 0))
+        if best is None:
+            self._led((40, 0, 0))
+            _say('cảm biến góc không đọc được, quay theo encoder (bù trượt %.2f)' % self.p['turn_ratio'])
+            await asyncio.sleep_ms(300)
+            self._led((0, 0, 0))
+            return
+        if best[1] >= 0.5:
+            _say('robot vẫn bị động khi hiệu chỉnh, góc có thể trôi')
+        self._bias = best[0]
+        self._gyro_ok = True
+        self._same = self._errs = self._jumps = self._good = 0
+        self._last_raw = None
+        self._imu_t = time.ticks_us()
+        self._still_n = 0
+        self._led((0, 40, 0))
+        await asyncio.sleep_ms(200)
+        self._led((0, 0, 0))
+
+    # ------------------------------------------------------------------ sensors
+
+    def simulate_gyro_fault(self, kind=None):
+        # Test hook (Q17): 'frozen' (reading stops changing), 'jumpy' (random spikes),
+        # 'weak' (reads 20% of the real rate, i.e. far from the encoder estimate), None (real sensor again).
+        # The fault stays detected until setup() runs again.
+        self._fault_sim = kind
+
+    def _read_gz(self):
+        raw = self._imu.gyro_z_raw()
+        k = self._fault_sim
+        if k is None:
+            return raw
+        if k == 'frozen':
+            return 100
+        if k == 'weak':
+            return int(self._bias + (raw - self._bias) * 0.2)
+        if k == 'jumpy':
+            self._lcg = (self._lcg * 1103515245 + 12345) & 0x7FFFFFFF
+            return raw + ((self._lcg >> 8) % 60000) - 30000 if (self._lcg & 7) == 0 else raw
+        return raw
+
+    def _gyro_fault(self, why):
+        if self._gyro_ok:
+            self._gyro_ok = False
+            _say('cảm biến góc hỏng (%s), từ giờ quay theo encoder (bù trượt %.2f)' % (why, self.p['turn_ratio']))
+
+    def _imu_update(self, idle=False):
+        now = time.ticks_us()
+        dt = time.ticks_diff(now, self._imu_t) / 1e6
+        self._imu_t = now
+        if dt > 0.2:
+            dt = 0.2
+        if not self._gyro_ok:
+            return
+        try:
+            raw = self._read_gz()
+            self._errs = 0
+        except OSError:
+            self._errs += 1
+            if self._errs >= 10:
+                self._gyro_fault('không đọc được')
+            return
+        if raw == self._last_raw:
+            self._same += 1
+            if self._same >= 100:
+                self._gyro_fault('số đọc không cập nhật')
+                return
+        else:
+            self._same = 0
+        self._last_raw = raw
+        rate = -(raw - self._bias) / GYRO_LSB_PER_DPS
+        if abs(rate) > 800 or (abs(rate - self._rate) > 400 and dt < 0.03):
+            self._jumps += 1
+            self._good = 0
+            if self._jumps >= 3:
+                self._gyro_fault('số đọc nhảy bất thường')
+            return  # skip the spike
+        self._good += 1
+        if self._good > 50:
+            self._jumps = 0
+        if idle:
+            # Robot idle: when the gyro looks still over ~0.5 s, track the bias slowly and do not integrate
+            # (this is the "recalibrate when the robot was disturbed" part of Q5 while the program runs).
+            self._still_n += 1
+            self._still_sum += rate
+            self._still_sq += rate * rate
+            if self._still_n >= 50:
+                m = self._still_sum / self._still_n
+                var = self._still_sq / self._still_n - m * m
+                if var < 0.09 and abs(m) < 2.0:
+                    self._bias -= 0.2 * m * GYRO_LSB_PER_DPS
+                self._still_n = 0
+                self._still_sum = self._still_sq = 0.0
+            if abs(rate) < 0.5:
+                self._rate = rate
+                return
+        else:
+            self._still_n = 0
+            self._still_sum = self._still_sq = 0.0
+        self._heading += (rate + self._rate) * 0.5 * dt  # trapezoid: loop period jitters 3-10 ms
+        self._rate = rate
+
+    def _read_wheels(self):
+        raw = self._md.get_encoder()
+        self._raw[0] = raw[0]
+        self._raw[1] = raw[1]
+        L = self.left
+        R = self.right
+        L.pos = raw[L.idx] * L.sign * 360 / TICKS_PER_REV
+        R.pos = raw[R.idx] * R.sign * 360 / TICKS_PER_REV
+        if not self._gyro_ok:
+            # heading from encoders (slip-corrected with the learned turn ratio)
+            if self._enc_prev is not None:
+                d = ((L.pos - self._enc_prev[0]) - (R.pos - self._enc_prev[1])) / 2
+                self._heading += d / self.p['turn_ratio']
+            self._enc_prev = (L.pos, R.pos)
+        else:
+            self._enc_prev = None
+
+    async def _imu_loop(self):
+        while True:
+            try:
+                if not self._moving:
+                    idle = time.ticks_diff(_ms(), self._motion_end) > 500
+                    self._imu_update(idle)
+                    if not self._gyro_ok and self._md is not None:
+                        self._read_wheels()
+            except Exception as e:
+                _say('lỗi đọc cảm biến: %s' % e)
+                await asyncio.sleep_ms(500)
+            await asyncio.sleep_ms(10)
+
+    # ------------------------------------------------------------------ readings (Q7)
+
+    def distance(self):
+        # cm travelled since setup / reset, average of both wheels, forward positive
+        if not self._ready:
+            return 0.0
+        try:
+            self._read_wheels()
+        except OSError:
+            pass
+        d = ((self.left.pos - self._odo0[0]) + (self.right.pos - self._odo0[1])) / 2
+        return round(d * math.pi * WHEEL_DIAMETER_MM / 3600, 1)
+
+    def angle(self):
+        # deg turned since setup / reset, clockwise (right) positive
+        return round(self._heading, 1)
+
+    def reset_distance_angle(self):
+        if self._ready:
+            try:
+                self._read_wheels()
+            except OSError:
+                pass
+            self._odo0 = [self.left.pos, self.right.pos]
+        self._heading = 0.0
+        self._goal = 0.0
+
+    # ------------------------------------------------------------------ helpers
+
+    def _claim(self):
+        if self._moving:
+            self._goal = None  # previous command was interrupted: its heading goal is meaningless
+        self._gen += 1
+        self._moving = True
+        return self._gen
+
+    def _speed(self, v):
+        try:
+            v = abs(float(v))
+        except (TypeError, ValueError):
+            v = 0.0
+        return _clamp(v, 0.0, 100.0)
+
+    def _dir(self, d, allowed):
+        if d not in allowed:
+            raise ValueError('VisionBot: hướng phải là ' + ', '.join(allowed))
+        return _DIRS[d]
+
+    def _wheel_out(self, w, v, dt):
+        # duty (%) for wheel w following its reference that moves at v (wheel deg/s)
+        p = self.p
+        e = w.ref - w.pos
+        lagging = (e > p['boost_lag'] and v >= 0) or (e < -p['boost_lag'] and v <= 0)
+        if lagging:
+            w.boost = min(p['boost_max'], w.boost + p['boost_rate'] * dt)
+        else:
+            w.boost = max(0.0, w.boost - 2 * p['boost_rate'] * dt)
+        if abs(v) > 0.5:
+            s = 1 if v > 0 else -1
+            u = p['kv'] * v + p['kp'] * e
+            if u * s > 0:
+                u += s * (w.dead + w.boost)
+            elif e * s < -8:
+                u = p['kp'] * e - s * w.dead  # far ahead of the reference: push back
+            else:
+                u = 0
+        elif abs(e) <= p['hold_band']:
+            u = 0
+            w.boost = 0.0
+        else:
+            s = 1 if e > 0 else -1
+            u = p['kp'] * e + s * (w.dead + w.boost)
+        w.out = int(_clamp(u, -100, 100))
+        return w.out
+
+    def _drive(self, l, r):
+        md = self._md
+        md.set_motors(self.left.port, l * self.left.sign)
+        md.set_motors(self.right.port, r * self.right.sign)
+
+    def _stalled(self, w, now, s):
+        # True when wheel w lags its reference (direction s) and has not moved 5 deg for stall_ms
+        if abs(w.pos - w.prog_pos) >= 5:
+            w.prog_pos = w.pos
+            w.prog_t = now
+            return False
+        if (w.ref - w.pos) * s < 15:
+            w.prog_t = now
+            return False
+        return time.ticks_diff(now, w.prog_t) > self.p['stall_ms']
+
+    def _record(self, t0, extra=None):
+        lg = self.log
+        if lg is not None and len(lg) < 800:
+            ms = time.ticks_diff(_ms(), t0)
+            if not lg or ms - lg[-1][0] >= 50:
+                lg.append((ms, round(self.left.pos, 1), round(self.right.pos, 1), round(self._heading, 2),
+                           self.left.out, self.right.out))
+
+    async def _finish(self, gen, why):
+        # end of a command that still owns the motors: brake, then release (Q14)
+        self.last_result = why
+        if gen != self._gen:
+            return
+        self._goal = self._goal if why == 'done' else None
+        try:
+            self._md.brake(_BOTH)
+        except OSError:
+            pass
+        t0 = _ms()
+        while time.ticks_diff(_ms(), t0) < self.p['brake_ms']:
+            self._imu_update()
+            await asyncio.sleep_ms(5)
+        if gen == self._gen:
+            try:
+                self._md.stop(_BOTH)
+            except OSError:
+                pass
+            self._moving = False
+            self._motion_end = _ms()
+
+    async def _guard(self, gen, coro, background=False):
+        # run a motion loop; on an unexpected error cut the motors so the robot never runs away
+        try:
+            return await coro
+        except Exception as e:
+            if gen == self._gen:
+                try:
+                    self._md.stop(_BOTH)
+                except Exception:
+                    pass
+                self._moving = False
+                self._motion_end = _ms()
+            self.last_result = 'error'
+            if background:
+                _say('lỗi khi chạy: %s' % e)
+                return 'error'
+            raise
+
+    def _hold_goal(self):
+        # Successive precise commands chain on the commanded heading (a square closes, errors do not add up).
+        if self._goal is None or abs(self._goal - self._heading) > 15:
+            self._goal = self._heading
+
+    # ------------------------------------------------------------------ straight / wheels loop
+
+    async def _run_wheels(self, gen, vl, vr, target=None, duration_ms=None, hold=False):
+        # vl, vr: wheel speeds (deg/s, signed). target: wheel deg to travel (straight only, same sign as speeds).
+        # hold: keep the heading with the gyro (straight). Returns 'done', 'cut', 'blocked_left', ...
+        p = self.p
+        L = self.left
+        R = self.right
+        now = _ms()
+        self._read_wheels()
+        L.sync(now)
+        R.sync(now)
+        start_l = L.pos
+        start_r = R.pos
+        h0 = self._heading
+        straight = target is not None or hold
+        s = 1 if (vl + vr) >= 0 else -1
+        vmax = abs(vl) if straight else 0
+        v = 0.0                  # straight: common speed (deg/s, magnitude)
+        r = 0.0                  # straight: common progress (deg, magnitude)
+        cur = [0.0, 0.0]         # wheels: current ramped speeds
+        h_int = 0.0              # straight: integral of the heading error (deg x s)
+        k = k_end = 0.0          # straight: heading correction (wheel deg); frozen while stopping
+        t_us = time.ticks_us()
+        t0 = now
+        reached = None
+        errs = 0
+        if target is not None:
+            exp_ms = abs(target) / max(vmax, 1) * 1000 + 2 * vmax / p['accel'] * 1000
+            limit = int(2 * exp_ms + 3000)
+        else:
+            limit = None
+        while True:
+            await asyncio.sleep_ms(4)
+            if gen != self._gen:
+                self.last_result = 'cut'
+                return 'cut'
+            try:
+                self._imu_update()
+                self._read_wheels()
+                errs = 0
+            except OSError:
+                errs += 1
+                if errs > 20:
+                    _say('dừng vì mất kết nối với mạch động cơ')
+                    await self._finish(gen, 'i2c')
+                    return 'i2c'
+                continue
+            now = _ms()
+            tu = time.ticks_us()
+            dt = time.ticks_diff(tu, t_us) / 1e6
+            t_us = tu
+            if dt > 0.05:
+                dt = 0.05
+            el = time.ticks_diff(now, t0)
+            if duration_ms is not None and el >= duration_ms:
+                await self._finish(gen, 'done')
+                return 'done'
+            if limit is not None and el > limit:
+                _say('dừng vì hết giờ (%d ms)' % el)
+                await self._finish(gen, 'timeout')
+                return 'timeout'
+            pl = L.pos - start_l
+            pr = R.pos - start_r
+            if straight:
+                k = k_end if reached is not None else 0.0
+                if hold and self._gyro_ok and reached is None:
+                    he = self._goal - self._heading
+                    if v > 0:
+                        h_int = _clamp(h_int + he * dt, -5.0, 5.0)
+                    k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
+                    enc_dh = (pl - pr) / 2 * WHEEL_DIAMETER_MM / WHEEL_TRACK_MM
+                    if abs((self._heading - h0) - enc_dh) > 25:
+                        self._gyro_fault('lệch xa góc tính từ encoder')
+                        k = 0.0
+                lag = max(s * (start_l + s * r + k) - s * L.pos, s * (start_r + s * r - k) - s * R.pos)
+                if target is not None:
+                    rem = abs(target) - r
+                    if rem <= 0:
+                        r = abs(target)
+                        v = 0.0
+                        if reached is None:
+                            reached = now
+                            k_end = k
+                    else:
+                        v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * rem))
+                        v = max(v, min(p['v_min'], vmax))
+                else:
+                    v = min(vmax, v + p['accel'] * dt)
+                if lag < p['lag_max']:
+                    r += v * dt
+                    if target is not None and r > abs(target):
+                        r = abs(target)
+                L.ref = start_l + s * r + k
+                R.ref = start_r + s * r - k
+                ul = self._wheel_out(L, s * v, dt)
+                ur = self._wheel_out(R, s * v, dt)
+                if reached is not None:
+                    if (abs(L.ref - L.pos) <= p['hold_band'] + 1 and abs(R.ref - R.pos) <= p['hold_band'] + 1) \
+                            or time.ticks_diff(now, reached) > 600:
+                        self._drive(0, 0)
+                        await self._finish(gen, 'done')
+                        return 'done'
+            else:
+                for i, w, vt in ((0, L, vl), (1, R, vr)):
+                    c = cur[i]
+                    step = p['accel'] * dt
+                    c = vt if abs(vt - c) <= step else c + (step if vt > c else -step)
+                    cur[i] = c
+                    if abs(w.ref + c * dt - w.pos) < p['lag_max']:
+                        w.ref += c * dt
+                ul = self._wheel_out(L, cur[0], dt)
+                ur = self._wheel_out(R, cur[1], dt)
+            self._drive(ul, ur)
+            self._record(t0)
+            for w, name, sv in ((L, 'trái', vl), (R, 'phải', vr)):
+                if sv and self._stalled(w, now, 1 if sv > 0 else -1):
+                    _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
+                    await self._finish(gen, 'blocked_left' if w is L else 'blocked_right')
+                    return self.last_result
+
+    # ------------------------------------------------------------------ turning in place
+
+    async def _turn_gyro(self, gen, s, deg, speed):
+        # Returns (result, encoder-estimated robot deg turned when the gyro failed mid-turn)
+        p = self.p
+        L = self.left
+        R = self.right
+        now = _ms()
+        self._read_wheels()
+        L.sync(now)
+        R.sync(now)
+        sl = L.pos
+        sr = R.pos
+        self._hold_goal()
+        goal = self._goal + s * deg
+        h0 = self._heading
+        w_max = min(p['turn_max_dps'], max(speed * DEG_S_PER_SPEED / p['turn_ratio'], 1.0))
+        w_cmd = 0.0
+        t_us = time.ticks_us()
+        t0 = now
+        limit = int(3000 + 2000 * deg / w_max + p['nudges'] * 600)
+        errs = 0
+        # phase A: drive the wheels, slow down by the gyro's remaining angle
+        while True:
+            await asyncio.sleep_ms(3)
+            if gen != self._gen:
+                self.last_result = 'cut'
+                return 'cut', 0
+            try:
+                self._imu_update()
+                self._read_wheels()
+                errs = 0
+            except OSError:
+                errs += 1
+                if errs > 20:
+                    _say('dừng vì mất kết nối với mạch động cơ')
+                    await self._finish(gen, 'i2c')
+                    return 'i2c', 0
+                continue
+            if not self._gyro_ok:
+                implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
+                self._heading = h0 + s * implied  # the gyro reading of this turn is not trusted any more
+                return 'fault', implied
+            now = _ms()
+            tu = time.ticks_us()
+            dt = min(0.05, time.ticks_diff(tu, t_us) / 1e6)
+            t_us = tu
+            if time.ticks_diff(now, t0) > limit:
+                _say('dừng vì hết giờ khi quay')
+                await self._finish(gen, 'timeout')
+                return 'timeout', 0
+            rem = s * (goal - self._heading)
+            w_meas = s * self._rate
+            if rem <= max(w_meas, 0) * p['lead'] + 0.3:
+                break
+            # gyro vs encoder sanity check
+            implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
+            turned = abs(self._heading - h0)
+            if (implied > 45 and turned < 0.3 * implied) or turned > 2.5 * implied + 30:
+                self._gyro_fault('lệch xa góc tính từ encoder')
+                self._heading = h0 + s * implied
+                return 'fault', implied
+            w_cmd = min(w_max, w_cmd + p['turn_accel'] * dt, math.sqrt(2 * p['turn_decel'] * rem))
+            w_cmd = max(w_cmd, min(p['turn_min_dps'], w_max))
+            vw = w_cmd * p['turn_ratio']
+            if w_meas > w_cmd + p['overspeed']:
+                # faster than wanted (momentum, duty floor): coast, re-sync the references (main_ble.py 14/10)
+                L.sync(now)
+                R.sync(now)
+                L.out = R.out = 0
+                self._drive(0, 0)
+            else:
+                if abs(L.ref + s * vw * dt - L.pos) < p['lag_max']:
+                    L.ref += s * vw * dt
+                if abs(R.ref - s * vw * dt - R.pos) < p['lag_max']:
+                    R.ref -= s * vw * dt
+                self._drive(self._wheel_out(L, s * vw, dt), self._wheel_out(R, -s * vw, dt))
+            self._record(t0)
+            for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
+                if self._stalled(w, now, sv):
+                    _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
+                    await self._finish(gen, 'blocked_left' if w is L else 'blocked_right')
+                    return self.last_result, 0
+        # phase B: brake early, let it settle, learn how far it coasts
+        w_b = max(s * self._rate, 0)
+        h_b = self._heading
+        self._md.brake(_BOTH)
+        r = await self._settle(gen, p['brake_ms'], True)
+        if r:
+            return r, 0
+        self._md.stop(_BOTH)
+        r = await self._settle(gen, 500, False)
+        if r:
+            return r, 0
+        if w_b > 20:
+            coast = s * (self._heading - h_b)
+            p['lead'] = 0.7 * p['lead'] + 0.3 * _clamp(coast / w_b, 0.0, 0.3)
+        # phase C: short pulses until the error is below tol (main_ble.py "pha chot", measured 14/10)
+        duty = p['nudge_duty']
+        gain = 1.0
+        n = 0
+        while True:
+            err = goal - self._heading  # clockwise positive
+            if abs(err) < p['tol'] or n >= p['nudges']:
+                break
+            n += 1
+            c = 1 if err > 0 else -1
+            ms = gain * min(p['nudge_ms_max'], p['nudge_ms0'] + p['nudge_ms_per_deg'] * abs(err))
+            before = self._heading
+            self._drive(int(c * duty), int(-c * duty))
+            r = await self._settle(gen, ms, True)
+            if r:
+                return r, 0
+            self._md.stop(_BOTH)
+            r = await self._settle(gen, 400, False)
+            if r:
+                return r, 0
+            moved = c * (self._heading - before)
+            if moved < 0.2:
+                duty = min(p['nudge_duty_max'], duty + 5)   # weak battery / heavy wheel: push harder
+            elif moved > 1.5 * abs(err):
+                gain = max(0.2, gain * 0.5)                 # overshot the target: shorter, softer pulses
+                duty = max(max(L.dead, R.dead), duty - 3)
+            if gen != self._gen:
+                return 'cut', 0
+        # learn the wheel/robot ratio for the encoder-only fallback
+        turned = abs(self._heading - h0)
+        if turned >= 30:
+            ratio = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / turned
+            if 1.2 < ratio < 6:
+                p['turn_ratio'] = 0.7 * p['turn_ratio'] + 0.3 * ratio
+        self._goal = goal
+        err = goal - self._heading
+        if abs(err) > 2 * p['tol']:
+            _say('quay chưa tới đích, còn sai %.1f độ' % err)
+            await self._finish(gen, 'inexact')
+            return 'inexact', 0
+        await self._finish(gen, 'done')
+        return 'done', 0
+
+    async def _settle(self, gen, ms, fixed):
+        # wait ms (fixed) or until the gyro is still for 80 ms (max ms); keep the heading updated
+        t0 = _ms()
+        still = None
+        while True:
+            await asyncio.sleep_ms(4)
+            if gen != self._gen:
+                self.last_result = 'cut'
+                return 'cut'
+            try:
+                self._imu_update()
+                self._read_wheels()
+            except OSError:
+                pass
+            now = _ms()
+            el = time.ticks_diff(now, t0)
+            if el >= ms:
+                return None
+            if not fixed:
+                if abs(self._rate) < 3:
+                    if still is None:
+                        still = now
+                    elif time.ticks_diff(now, still) >= 80:
+                        return None
+                else:
+                    still = None
+
+    async def _turn_encoder(self, gen, s, deg, speed):
+        target = deg * self.p['turn_ratio']
+        vw = min(speed * DEG_S_PER_SPEED, self.p['turn_max_dps'] * self.p['turn_ratio'])
+        res = await self._run_turn_wheels(gen, s, vw, target)
+        if res == 'done' and self._goal is not None:
+            self._goal += s * deg
+        return res
+
+    async def _run_turn_wheels(self, gen, s, vw, target):
+        # encoder-only turn: both wheels opposite, common progress r up to target wheel degrees
+        p = self.p
+        L = self.left
+        R = self.right
+        now = _ms()
+        self._read_wheels()
+        L.sync(now)
+        R.sync(now)
+        sl = L.pos
+        sr = R.pos
+        v = 0.0
+        r = 0.0
+        t_us = time.ticks_us()
+        t0 = now
+        reached = None
+        limit = int(2 * (target / max(vw, 1)) * 1000 + 3000)
+        while True:
+            await asyncio.sleep_ms(4)
+            if gen != self._gen:
+                self.last_result = 'cut'
+                return 'cut'
+            try:
+                self._imu_update()
+                self._read_wheels()
+            except OSError:
+                continue
+            now = _ms()
+            tu = time.ticks_us()
+            dt = min(0.05, time.ticks_diff(tu, t_us) / 1e6)
+            t_us = tu
+            if time.ticks_diff(now, t0) > limit:
+                _say('dừng vì hết giờ khi quay')
+                await self._finish(gen, 'timeout')
+                return 'timeout'
+            rem = target - r
+            if rem <= 0:
+                v = 0.0
+                if reached is None:
+                    reached = now
+            else:
+                v = max(min(vw, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * rem)), min(p['v_min'], vw))
+            lag = max(s * r - s * (L.pos - sl), s * r + s * (R.pos - sr))
+            if lag < p['lag_max']:
+                r = min(target, r + v * dt)
+            L.ref = sl + s * r
+            R.ref = sr - s * r
+            self._drive(self._wheel_out(L, s * v, dt), self._wheel_out(R, -s * v, dt))
+            self._record(t0)
+            if reached is not None and ((abs(L.ref - L.pos) <= p['hold_band'] + 1 and abs(R.ref - R.pos) <= p['hold_band'] + 1)
+                                        or time.ticks_diff(now, reached) > 600):
+                self._drive(0, 0)
+                await self._finish(gen, 'done')
+                return 'done'
+            for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
+                if self._stalled(w, now, sv):
+                    _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
+                    await self._finish(gen, 'blocked_left' if w is L else 'blocked_right')
+                    return self.last_result
+
+    # ------------------------------------------------------------------ public commands (Q6, Q14)
+
+    async def move_distance(self, direction, cm, speed=50):
+        # 'forward' / 'backward' cm centimetres; waits until done. Returns True when the distance was reached.
+        s = self._dir(direction, ('forward', 'backward'))
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        cm = abs(float(cm))
+        if sp == 0 or cm == 0:
+            return True
+        gen = self._claim()
+        self._hold_goal()
+        target = cm * 10 * 360 / (math.pi * WHEEL_DIAMETER_MM)
+        v = sp * DEG_S_PER_SPEED * s
+        return await self._guard(gen, self._run_wheels(gen, v, v, target=target * s, hold=True)) == 'done'
+
+    async def turn_angle(self, direction, degrees, speed=50):
+        # 'left' / 'right' degrees, in place; waits until done. Returns True when the angle was reached.
+        s = self._dir(direction, ('left', 'right'))
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        deg = abs(float(degrees))
+        if sp == 0 or deg == 0:
+            return True
+        gen = self._claim()
+        if self._gyro_ok:
+            res, done_deg = await self._guard(gen, self._turn_gyro(gen, s, deg, sp))
+            if res != 'fault':
+                return res == 'done'
+            deg = max(0.0, deg - done_deg)
+            self._goal = None
+            if deg < 0.5:
+                await self._finish(gen, 'done')
+                return True
+        self._hold_goal()
+        return await self._guard(gen, self._turn_encoder(gen, s, deg, sp)) == 'done'
+
+    async def move_time(self, direction, seconds, speed=50):
+        # 'forward' / 'backward' / 'left' / 'right' for N seconds; waits until done.
+        s = self._dir(direction, ('forward', 'backward', 'left', 'right'))
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        ms = int(abs(float(seconds)) * 1000)
+        if ms == 0:
+            return True
+        gen = self._claim()
+        if sp == 0:
+            await self._finish(gen, 'done')
+            return True
+        v = sp * DEG_S_PER_SPEED
+        if direction in ('forward', 'backward'):
+            self._hold_goal()
+            return await self._guard(gen, self._run_wheels(gen, s * v, s * v, duration_ms=ms, hold=True)) == 'done'
+        self._goal = None
+        return await self._guard(gen, self._run_wheels(gen, s * v, -s * v, duration_ms=ms)) == 'done'
+
+    async def move(self, direction, speed=50):
+        # 'forward' / 'backward' / 'left' / 'right' until another move command or stop(); returns at once.
+        s = self._dir(direction, ('forward', 'backward', 'left', 'right'))
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        gen = self._claim()
+        if sp == 0:
+            await self._finish(gen, 'done')
+            return
+        v = sp * DEG_S_PER_SPEED
+        if direction in ('forward', 'backward'):
+            self._hold_goal()
+            asyncio.create_task(self._guard(gen, self._run_wheels(gen, s * v, s * v, hold=True), True))
+        else:
+            self._goal = None
+            asyncio.create_task(self._guard(gen, self._run_wheels(gen, s * v, -s * v), True))
+        await asyncio.sleep_ms(0)
+
+    async def set_wheels(self, left, right):
+        # left / right wheel speed -100..100 (negative: backwards); returns at once. Both 0: brake and release.
+        await self._ensure_ready()
+        try:
+            left = _clamp(float(left), -100.0, 100.0)
+            right = _clamp(float(right), -100.0, 100.0)
+        except (TypeError, ValueError):
+            left = right = 0.0
+        gen = self._claim()
+        self._goal = None
+        if left == 0 and right == 0:
+            await self._finish(gen, 'done')
+            return
+        asyncio.create_task(self._guard(gen, self._run_wheels(gen, left * DEG_S_PER_SPEED, right * DEG_S_PER_SPEED), True))
+        await asyncio.sleep_ms(0)
+
+    async def stop(self):
+        # brake now, then release (no holding); cuts any running command, also from another task.
+        if not self._ready:
+            return
+        gen = self._claim()
+        self._goal = None
+        await self._finish(gen, 'stopped')
+
+
+robot = VisionBot()
