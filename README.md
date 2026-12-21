@@ -4,11 +4,11 @@ Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng
 
 Thiết kế đã chốt: `docs/decisions.md`.
 
-Đang làm, chưa chạy trên robot.
+Đang làm. Ngày 21/12/2026 đã chạy trên robot thật phần di chuyển và line 5 mắt; càng, siêu âm, màu chưa chạy. Bảng độ hoàn thiện theo từng quyết định: `docs/completeness.md`.
 
-- Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
-- Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
-- Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã viết, đã kiểm sinh mã bằng Blockly chạy trên Node và chạy mã sinh ra trên mô phỏng. Xem `docs/step3-blocks.md`.
+- Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng, đã chạy bộ đo trên robot lượt pin đầy (đo bằng camera). Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
+- Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng; line đã chạy trên robot, bộ đo bước 2 chưa chạy. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
+- Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã cài vào app OhStem từ `main` và chạy khối di chuyển, khối line trên robot. Xem `docs/step3-blocks.md`.
 
 ## Cài vào app.ohstem.vn
 
