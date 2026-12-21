@@ -4,8 +4,6 @@ Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng
 
 Thiết kế đã chốt: `docs/decisions.md`.
 
-Hướng dẫn dùng khối: cho giáo viên `docs/guide-teacher.md` (chuẩn bị robot, cách các khối chạy, dòng nhắc `VisionBot: ...`), cho học sinh `docs/guide-student.md` (thẻ khối, ví dụ).
-
 Đang làm, chưa chạy trên robot.
 
 - Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng. Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
@@ -19,6 +17,8 @@ Hướng dẫn dùng khối: cho giáo viên `docs/guide-teacher.md` (chuẩn b�
 3. Dán link repo vào ô tìm: `https://github.com/kdi-curriculum/visionbot-basic`, chọn extension **VISION BOT** hiện ra.
 4. Nhóm **VISION BOT** (màu xanh mòng két) hiện trong danh sách khối. Kéo khối "khởi tạo Vision Bot bánh trái E1 bánh phải E2" lên đầu chương trình.
 5. Khi nạp chương trình, app chép các file Python trong mục `libs` của `config.json` (`vbot.py`, `vbot_sensors.py`, `vbot_mdv2.py`, `vbot_imu.py`) vào robot, như với extension Rover.
+
+Cách dùng các khối: hướng dẫn giáo viên `docs/guide-teacher.md` (chuẩn bị robot, cách các khối chạy, dòng nhắc `VisionBot: ...`), thẻ khối cho học sinh `docs/guide-student.md` (kèm ví dụ).
 
 App chỉ đọc nhánh mặc định (`main`), không nhận link nhánh khác (đã thử 21/12). Muốn thử một nhánh chưa merge thì đóng gói zip rồi dùng nút **Tải lên file zip** trong MỞ RỘNG, cách làm ở `docs/step3-blocks.md`, mục "Thử trên robot".
 
