@@ -88,5 +88,24 @@ Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở 
 
 - **Khối Blockly:** không còn mục code nào chốt mà chưa làm. Icon ô nhóm chỉ sửa được khi thử trong app (cần biết app đọc `icon` thế nào), còn tên nhóm chờ Thắng. Không mở PR.
 - **Cảm biến:** code đủ theo Q8–Q12. Phần còn lại là đo trên robot (ngưỡng rung, bảng màu, đèn trắng với line). Không mở PR. Lưu `turn_ratio`, `lead` vẫn để sau như step1 đã chốt: số này thuộc bộ điều khiển bánh (PR #4 đang đổi), và step1 đặt điều kiện là có số đo nhiều robot.
-- **Tài liệu cho giáo viên, học sinh:** PR riêng.
-- **Test:** PR riêng (script chạy mọi bài kiểm và GitHub Actions).
+- **Tài liệu cho giáo viên, học sinh:** PR #8 (`docs/guide-teacher.md`, `docs/guide-student.md`).
+- **Test:** PR #7 (`tests/run_all.sh`, GitHub Actions trên mỗi PR).
+
+## Chờ Thắng quyết
+
+1. Q1 ghi "dùng lại driver cảm biến góc của Thuận", nhưng step1 tự đọc thẳng gyro Z thay cho `angle_sensor.py` (Madgwick, cập nhật chậm, nuốt lỗi I2C). Thắng có đồng ý không?
+2. Tên nhóm khối trùng "VISION BOT" với extension của Thuận khi cài chung. Giữ tên, hay đổi (ví dụ "VISION BOT M2.1")?
+3. Câu chữ trên khối chưa theo "động từ trước" (nguyên văn Q6, Q7, Q10–Q12), ví dụ "bánh trái _ bánh phải _". Giữ, hay đổi thành "quay bánh trái _ bánh phải _"...?
+4. Q9: cách hiểu "khối càng tự dừng hai bánh, chờ robot đứng yên rồi mới chạy càng" ghi là "chưa hỏi lại". Có đúng ý không?
+5. Q18 không đặt mức cho chế độ dự phòng khi cảm biến góc hỏng. Robot 21/12 quay 71 đến 80° khi đích là 90°. Có cần mức nghiệm thu cho chế độ này không, mức bao nhiêu?
+6. Sửa 5 GA M2.1, bài 1 và chương trình mẫu sa bàn theo lệnh mới (Q6 "kéo theo") ở repo vision-bot: ai làm, làm lúc nào?
+7. Mục "Trạng thái" của decisions vẫn ghi "chờ Thắng xác nhận đã thống nhất" Q1–Q18.
+
+## Cần chạy trên robot thật
+
+Việc tay của Thắng đã ghi trong `results/handoff/BAN-GIAO.md` vẫn giữ (thước 30 cm, quay tay bánh 10 vòng, giữ bánh, pin yếu). Danh sách đủ:
+
+- **Bước 1, sau khi chốt PR #4:** đo lại bằng thước đi 30 cm tới và lùi, vì camera và encoder đang lệch nhau khoảng 10%. Quay tay bánh 10 vòng để chốt 1.152 hay 1.170 xung mỗi vòng. Đi 100 cm (cần chỗ dài 1,3 m). Chặn bánh trái, bánh phải. Đo lại quay 180°. Đo tốc độ 1 bằng bản cuối của PR #4. Làm lại toàn bộ lúc pin yếu (khoảng 6,8 V). Đo tốc tối đa để chốt `RPM_AT_SPEED_100` (`gearbox.md` mục 6).
+- **Bước 2** (`run_tests.py --step 2`): đo càng trên ít nhất 2 robot, mỗi robot cả pin đầy và pin yếu (ngưỡng rung 0,009 g). Siêu âm: dò chân, đo ở 10, 30, 50 cm. Màu: học rồi so chéo 5 màu, lấy số để thay bảng màu có sẵn. Line: đọc số khi đèn trắng tắt và khi bật.
+- **Bước 3, trong app:** chạy bằng khối các phần còn thiếu (đi N giây, càng, siêu âm, màu, sự kiện nút BOOT dừng, nút dừng của app tắt bánh và càng). Xem ô nhóm VISION BOT có icon không khi cài bằng link từ `main`.
+- **Khởi tạo:** lắc robot lúc hiệu chỉnh (đèn đỏ, hiệu chỉnh lại); bỏ khối khởi tạo (in nhắc, tự khởi tạo).
