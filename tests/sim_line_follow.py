@@ -104,6 +104,15 @@ async def t_cross_branch_left_c2():
     return 'quét phải trước'
 
 
+async def t_two_marks_are_not_a_cross():
+    # 15:39, end of the right curve: two separate marks (10011, 10001), then the line under S4: not a T
+    tape = [(0, '11000'), (2.0, '00100'), (3.0, '10011'), (3.5, '10001'), (4.0, '00100'), (5.5, '00010'),
+            (6.5, '00000')]
+    r, res, text, t = await replay(tape, seconds=6.0)
+    assert 'END' not in text, 'called the end after two separate marks\n%s' % text
+    return 'không báo cuối đường'
+
+
 async def t_stuck_against_box():
     r, res, text, t = await replay([(0, '00011')], seconds=8.0, plant=Pushing)
     assert res == 'lost' and t < 4, (res, t)
