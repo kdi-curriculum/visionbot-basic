@@ -2,7 +2,7 @@
 
 Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPython, chạy trong `asyncio` như các thư viện OhStem. Chưa có khối Blockly (bước 3). Thiết kế theo `docs/decisions.md`: Q3, Q5, Q6, Q7, Q14, Q15, Q17, Q18.
 
-**Trạng thái (21/12/2026): chưa chạy trên robot.** Đã kiểm bằng `mpy-cross` và mô phỏng CPython. Máy chủ quét BLE không thấy robot, nên phần đo trên robot (mục "Thử trên robot") để Thắng tự chạy.
+**Trạng thái (22/12/2026): đã chạy trên robot một lượt pin đầy.** Tối 21/12 robot `ohstem-yolo-uno-ec34` (pin 7,3 đến 7,5 V) chạy bộ đo với code này, đo bằng camera: tốc độ 1, 2, 10, 50, 100; đi 30 cm; quay 90°, 180°, 360° mỗi góc 5 lần; giả hỏng gyro. Chưa đo: 100 cm, chặn bánh, pin yếu, đo bằng thước. Kết quả đối chiếu Q18: `docs/completeness.md`. PR #4 (`fix/smooth-low-speed`) sửa bộ điều khiển bánh theo số đo này.
 
 ## File
 
@@ -179,7 +179,7 @@ Mô hình không thay được robot: số trên chỉ cho biết logic đúng (
 
 **Chạy thử bộ đo** (`nice -n 10 python3 tests/sim_bench.py`): `run_tests.py` nói chuyện với `robot_bench.py` chạy trên mô phỏng, BLE và người đo được giả. 31 dòng CSV đúng số phép đo của Q17; cột Q18 ra "đạt" hay "KHÔNG ĐẠT" đúng theo số gõ vào; hai lần chặn bánh ra `blocked_left`, `blocked_right`; ba kiểu giả hỏng ra `gyro_ok=0`.
 
-**BLE trên máy chủ:** `tools/vbot_link.py scan` chạy được trên Linux (bleak 1.x, BlueZ), thấy các thiết bị BLE khác quanh máy, không thấy robot `ohstem-...`. Chưa thử nạp code qua BLE trên robot thật.
+**BLE trên máy chủ:** `tools/vbot_link.py scan` chạy được trên Linux (bleak 1.x, BlueZ). Ngày 21/12 đã nạp bản gộp vào RAM robot qua BLE (khoảng 6 phút) và qua USB-C bằng `mpremote` (khoảng 2 giây), không gặp `MemoryError`.
 
 ## Thử trên robot
 
@@ -268,5 +268,5 @@ python tools/vbot_link.py cmd "params smooth pulse_dps pulse_ms pulse_on_ms puls
 
 - Chưa chạy trên robot: thông số ma sát nghỉ, tăng lực, giữ hướng, pha chốt mới đúng trên mô hình. Rủi ro lớn nhất là tốc độ 1 và 2 chạy giật (dính rồi trượt) như Q15 đã ghi; 21/12 robot đo đúng như vậy (tốc độ 1 đứng 1.220 ms), bản 22/12 chuyển sang xung đều ở tốc độ thấp, chờ đo lại.
 - Thang 100 ≈ 200 RPM chốt sau lượt đo pin yếu: nếu tốc độ 100 lúc pin yếu không đạt (bánh tụt, `dev_l_pct` âm nhiều), hạ `RPM_AT_SPEED_100`. Số nguồn, ước lượng và cách đo tốc tối đa: `docs/gearbox.md`, mục 6 (phép đo tốc độ 100 trong 1 giây chưa đủ dài để đo tốc tối đa).
-- Nạp bản gộp 48 KB vào RAM qua raw REPL BLE chưa thử; `main_ble.py` 9,5 KB đã nạp được. Nếu robot báo `MemoryError` khi nạp, cần thêm cách ghi file vào một thư mục riêng (không đụng `main.py`).
+- Nạp bản gộp vào RAM qua raw REPL BLE: đã chạy được ngày 21/12, không gặp `MemoryError`.
 - Đọc cảm biến góc: chờ Thắng xác nhận việc không dùng `angle_sensor.py` của Thuận (xem bảng câu tự chốt).

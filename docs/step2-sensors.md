@@ -2,13 +2,13 @@
 
 Càng kẹp M4, cảm biến line 5 mắt, siêu âm và cảm biến màu cho thư viện `visionbot-basic`. Thiết kế theo `docs/decisions.md`: Q5 (tự khởi tạo), Q8, Q9 (càng), Q10 (line), Q11 (siêu âm), Q12 (màu), Q14 (chờ và dừng), Q17 (bộ đo).
 
-**Trạng thái (21/12/2026): chưa chạy trên robot.** Máy chủ không nối được robot; đã kiểm bằng `mpy-cross` 1.26 và mô phỏng CPython. Phần đo trên robot ở mục "Thử trên robot".
+**Trạng thái (22/12/2026): line 5 mắt đã chạy trên robot; càng, siêu âm, màu chưa chạy.** Tối 21/12 robot chạy nhiều lượt dò line bằng khối trong app OhStem (code `main` dc94ab1): số thô trên sa bàn là nền khoảng 3.900, vạch đen 2.100 đến 2.600, nên ngưỡng 3.000 dùng được. Bộ đo bước 2 (`run_tests.py --step 2`) chưa chạy. Ngoài ra đã kiểm bằng `mpy-cross` 1.26 và mô phỏng CPython. Phần đo trên robot ở mục "Thử trên robot".
 
 ## File
 
 | File | Nội dung |
 |---|---|
-| [`vbot.py`](../vbot.py) | Thêm `robot.gripper()`, các hàm đọc cảm biến, `robot.stop_now()` và hàm `stop_all()` cho nút dừng của app |
+| [`vbot.py`](../vbot.py) | Thêm `robot.gripper()`, các hàm đọc cảm biến, `robot.stop_now()`, hàm `stop_all()` và lớp bọc `run_loop()` cho nút dừng của app (mục "Nút dừng của app") |
 | [`vbot_sensors.py`](../vbot_sensors.py) | Mới: lớp `Line5`, `Sonar`, `ColorSensor`, đọc ghi `vbot_config.json` |
 | [`tests/fake_machine.py`](../tests/fake_machine.py) | Mới: giả module `machine`, `setting` (I2C line và màu, chân siêu âm, `time_pulse_us`) |
 | [`tests/sim_sensors.py`](../tests/sim_sensors.py) | Mới: mô phỏng bước 2 (22 bài) |
@@ -51,7 +51,7 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 3. Chạy M4 ở 60% (+ mở, - đóng, `rnd/README.md`). Tắt bộ lọc 44 Hz của MPU6050 trong lúc đo vì ngưỡng 0,009 g đo ở chế độ không lọc (`main_ble.py` `kep()`), xong thì bật lại.
 4. Bỏ qua 600 ms đầu, rồi đọc gia tốc kế liên tục (nhường task khác sau mỗi lần đọc), mỗi cửa sổ 100 ms tính độ lệch chuẩn của độ lớn gia tốc. Hai cửa sổ liên tiếp dưới 0,009 g thì tắt M4. Tối đa 3,5 giây thì tắt và in `VisionBot: càng chạy hết 3.5 giây mà chưa thấy bị ghì`.
 5. Nhớ trạng thái (`robot.grip_state`). Gọi lại đúng trạng thái đang có thì chỉ chạy 300 ms theo chiều đó. Lệnh bị cắt thì trạng thái thành "chưa biết", lần sau chạy đủ.
-6. `robot.stop()`, lệnh di chuyển mới, hay nút dừng của app (`stop_all()`) cắt lệnh càng: M4 tắt ngay ở vòng đọc kế tiếp, lệnh trả `False`.
+6. `robot.stop()` hay lệnh di chuyển mới cắt lệnh càng: M4 tắt ngay ở vòng đọc kế tiếp, lệnh trả `False`. Nút dừng của app tắt M4 ngay lúc Ctrl-C (mục "Nút dừng của app").
 7. Tắt M4 bằng hai chân ESP32 trước (không qua I2C), rồi mới ghi thanh ghi driver, nên I2C hỏng vẫn tắt được càng. Hai lệnh càng chồng nhau (gọi từ hai task) thì lệnh sau giữ M4; lệnh trước kết thúc không tắt M4 của lệnh sau (sau review 21/12).
 
 Trong lúc càng chạy, thư viện không cộng góc từ gyro (robot đứng yên; rung của càng làm góc trôi), nên `robot.angle()` giữ nguyên.
@@ -82,6 +82,59 @@ Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc 
 - **Màu có sẵn** (`is_color('red' | 'green' | 'blue')`): lấy màu tham chiếu gần nhất trong bảng tỉ lệ Thuận đo trên loại cảm biến này (`veml6040.py` `_COLOR_REFS`): đỏ, xanh lá, xanh dương, vàng, hồng thẫm, trắng. Chỉ đúng khi màu gần nhất là màu được hỏi; quá tối (R+G+B dưới 1.500) thì sai với cả ba.
 - Thiếu cảm biến: `color()` trả `(0, 0, 0)`, `is_color()` trả `False`, in nhắc một lần. Giá trị gắn vào ô không phải màu (ví dụ số 5) hay tên màu khác: `False`, in nhắc một lần.
 
+### Nút dừng của app (sửa sau sự cố 22/12/2026)
+
+**Sự cố.** 22/12 09:51, `lf_map.py` (PR #9) chạy bằng nút Chạy của app OhStem qua BLE. Bấm Dừng: robot không dừng, tăng tốc thêm khoảng 40 cm ra sàn tới khi chạm thùng giấy. Motor chỉ tắt khi chạy một chương trình mới gọi `await robot.stop()`. Log terminal của app (`results/video/1222_095104_lfmap_d1_eye15.mp4.log` của repo vision-bot):
+
+```
+App stopped
+>
+MicroPython v1.22.2 on 2024-03-06; Yolo UNO with ESP32S3
+>>>
+>>> exec('try: stop_all()\nexcept: pass')
+>>>
+MicroPython v1.22.2 ...
+```
+
+**App làm gì khi bấm Dừng** (`rnd/notes/giao-thuc-ohstem-app.md` mục 3c, log trên):
+
+1. Gửi Ctrl-C (`0x03`). Chương trình đang ở raw REPL (nút Chạy nạp bằng raw REPL). `run_loop()` của firmware bắt `KeyboardInterrupt`, in `App stopped`, raw REPL in `>`. Từ đây không còn dòng code nào của chương trình chạy nữa. App còn gửi lại `0x03` sau 100 ms và 500 ms nếu chưa thấy `>>> `.
+2. Robot in lời chào `MicroPython v1.22.2 ...` rồi app chạy `exec('try: stop_all()\nexcept: pass')` ở REPL thường. Lỗi nào trong `stop_all()` cũng bị `except: pass` nuốt.
+3. Lần chạy 22/12, `stop_all()` chạy lúc đó là bản rỗng của `boot.py` firmware (`def stop_all(): pass`), không phải bản của `vbot`. Điều phối đọc lời chào ở bước 2 là app soft reboot trước khi gọi `stop_all()`. Lời chào này cũng là chữ MicroPython in khi rời raw REPL (Ctrl-B), và log không có dòng `MPY: soft reboot`. Chưa chắc là cách nào, nhưng kết quả trên robot là như nhau: không có `stop_all()` nào của `vbot` tắt được bánh. Driver MDV2 giữ lệnh bánh cuối cùng; M3, M4 giữ PWM trên chân ESP32.
+
+**Các hướng đã xét:**
+
+| Hướng | Kết luận |
+|---|---|
+| `stop_all()` trong `vbot` (như Rover) | Không đủ, đã hỏng trên robot (bước 3) |
+| `yolo_uno.deinit = ...` (cách `visionbot_espcam` dùng, khối OhStem sinh `def deinit()`) | Mã nguồn `run_loop` của Yolo UNO đóng băng trong firmware, không có trong repo AITT-VN công khai, nên không biết chắc `deinit()` có được gọi khi Ctrl-C không. Chương trình có khối khác (nút BOOT...) còn ghi đè `yolo_uno.deinit` |
+| Watchdog phía MDV2 | Không có: driver chỉ có thanh ghi encoder, tốc độ, phanh, đảo chiều, servo, phiên bản, pin (`vbot_mdv2.py`, `visionbot_espcam/mdv2_rev_f.py`). Không có thanh ghi timeout hay heartbeat |
+| Ngắt motor khi I2C im N ms | Cần code chạy sau khi chương trình đã dừng; phía ESP32 không còn gì chạy, phía MDV2 không có (hàng trên) |
+| `sys.atexit` | Chỉ có ở vài port và chạy khi MicroPython thoát hẳn, không chạy khi Ctrl-C một chương trình ở raw REPL |
+| Sửa `boot.py` của robot | Ngoài thư viện, mỗi robot phải sửa tay, "Cập nhật firmware" ghi đè |
+| **Bọc `run_loop()` (đã chọn)** | Ctrl-C bao giờ cũng làm `run_loop()` kết thúc (bắt lỗi hay không), và lúc đó vẫn còn chạy được Python. Không phụ thuộc app gọi `stop_all()` nào, có soft reboot hay không |
+
+**Cách làm** (`vbot.py`, cuối file):
+
+- Lúc import, `vbot` thay `yolo_uno.run_loop` bằng `vbot.run_loop`: gọi `run_loop` gốc trong `try`, `finally` thì tắt motor. Chương trình khối và chương trình viết tay đều `from vbot import *` rồi `from yolo_uno import *` (lấy bản đã bọc), và `vbot` cũng xuất `run_loop` đã bọc nên import theo thứ tự ngược lại vẫn được. Import lại (bản gộp RAM chạy hai lần) không bọc hai lần (`yolo_uno._vbot_run_loop` giữ bản gốc).
+- Tắt motor (`_halt_motors`): tắt Ctrl-C (`micropython.kbd_intr(-1)`) để lần `0x03` thứ hai của app không cắt ngang, `robot.stop_now()` (M4 tắt bằng hai chân ESP32 trước, rồi E1, E2, cắt mọi lệnh), phanh E1 E2 150 ms rồi nhả như `robot.stop()`, bật lại Ctrl-C. Ngắt lọt vào trước khi `kbd_intr(-1)` có tác dụng thì làm lại (tối đa 3 lần).
+- Chương trình kết thúc vì lỗi hay chạy hết cũng tắt motor theo đường này.
+- Giữ `stop_all()`: khi app gọi được bản của `vbot` thì nó tắt lại lần nữa, vô hại.
+- Không che: chương trình viết tay không dùng `run_loop()` (ví dụ `asyncio.run(main())`). Mọi chương trình của app và các ví dụ đều dùng `run_loop()`.
+
+**Kiểm không cần robot** (`nice -n 10 python3 tests/sim_app_stop.py`, có trong `tests/run_all.sh`): giả `yolo_uno` của firmware (`run_loop` bắt `KeyboardInterrupt`, in `App stopped`) trước khi import `vbot`, chạy chương trình dạng của app, gửi Ctrl-C ở giờ ảo, rồi chạy `stop_all()` rỗng của `boot.py` như app:
+
+| Bài | Kiểm |
+|---|---|
+| `t_reproduce_incident` | Không có lớp bọc: bánh giữ lệnh cuối, chạy thêm khoảng 13 cm trong 1 s (giống sự cố) |
+| `t_stop_wheels`, `t_stop_wheels_yolo_import_first` | `set_wheels(20, 20)`, Ctrl-C sau 1 s: bánh tắt, robot đi thêm 0,14 cm từ lúc Ctrl-C; Ctrl-C bị tắt trong lúc dừng; hai thứ tự import |
+| `t_stop_gripper` | Ctrl-C khi càng đang mở: M4 tắt, càng đứng yên |
+| `t_stop_firmware_lets_interrupt_through` | `run_loop` gốc không bắt Ctrl-C: vẫn tắt, `KeyboardInterrupt` vẫn ra ngoài |
+| `t_second_ctrl_c_during_stop` | Ctrl-C thứ hai lọt vào lúc dừng: dừng lại lần nữa |
+| `t_stop_before_setup`, `t_program_end_stops_motors`, `t_stop_all_still_works`, `t_guard_installed` | Dừng lúc đang khởi tạo; chương trình lỗi giữa chừng; `stop_all()` của `vbot`; bọc đúng một lần |
+
+**Kiểm trên robot:** `docs/step3-blocks.md`, mục "Việc cần làm", ý 7.
+
 ## Câu kĩ thuật tự chốt
 
 | Câu | Chốt | Lí do |
@@ -97,7 +150,7 @@ Cảm biến màu VEML6040 (0x10) nằm trên mạch line 5 mắt. Lần đọc 
 | Giá trị màu | Bộ ba số thô `(R, G, B)` | HS lưu vào biến rồi so; in ra thấy ba số. Không đổi sang 0–255 vì chưa có mức trắng chuẩn |
 | Ngưỡng so màu | Tỉ lệ màu 0,03; độ sáng 0,35 (log) | Tham chiếu xanh lá và trắng của Thuận cách nhau 0,048, nên ngưỡng phải dưới mức đó; bench bước 2 kiểm 5 màu học rồi so chéo |
 | Màu có sẵn | Màu gần nhất trong 6 tham chiếu của Thuận; bỏ "xanh lơ" | Xanh lơ và xanh dương trên cảm biến này chỉ cách 0,008 (ghi chú trong `veml6040.py`); giữ vàng, hồng thẫm, trắng để giấy vàng hay nền trắng không bị nhận là xanh lá |
-| Nút dừng của app | Thêm `stop_all()` (tắt E1, E2, M4, cắt mọi lệnh) | Rover định nghĩa `stop_all()` để app gọi khi dừng chương trình |
+| Nút dừng của app | Bọc `yolo_uno.run_loop()`: Ctrl-C làm `run_loop` kết thúc thì tắt M4, phanh E1 E2 150 ms rồi nhả. Giữ cả `stop_all()` | `stop_all()` như Rover không đủ: robot 22/12 không dừng (mục "Nút dừng của app") |
 
 ## Lệch so với `docs/decisions.md`
 
@@ -181,5 +234,5 @@ CSV: `results/q17s2_<ngày>_<giờ>_<full|low>.csv`, cùng cột với bước 1
 
 - Ngưỡng rung 0,009 g mới đo trên một robot (Q8).
 - Bảng màu có sẵn là số của Thuận, chưa đo với đèn trắng và giấy của sa bàn KDI.
-- Bản gộp nạp RAM tăng lên 71,7 KB; nếu robot báo `MemoryError` khi nạp thì tách bench bước 2 thành bản gộp riêng không có phần đo bước 1.
+- Bản gộp nạp RAM tăng lên 71,7 KB. Ngày 21/12 robot đã nạp được bản gộp (có `vbot_sensors.py`) qua BLE và USB-C; nếu sau này robot báo `MemoryError` thì tách bench bước 2 thành bản gộp riêng không có phần đo bước 1.
 - Đèn trắng của mạch line có thể làm đổi số đọc của mắt line: chưa biết, bench đo cả hai trạng thái.
