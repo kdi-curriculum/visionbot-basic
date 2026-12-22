@@ -140,4 +140,4 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
 
 ## Trạng thái
 
-Grill xong 21/12/2026 (Q1 đến Q18), chờ Thắng xác nhận đã thống nhất. Câu kĩ thuật tự chốt khi làm: tên file Python và tên hàm, ngưỡng so màu, cách lưu cặp chân siêu âm và tham số robot vào bộ nhớ.
+Grill xong 21/12/2026 (Q1 đến Q18), chờ Thắng xác nhận đã thống nhất. Đã làm tới đâu, đã chạy trên robot chưa: `docs/completeness.md` (rà 22/12). Câu kĩ thuật tự chốt khi làm: tên file Python và tên hàm, ngưỡng so màu, cách lưu cặp chân siêu âm và tham số robot vào bộ nhớ.
