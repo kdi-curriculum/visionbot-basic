@@ -3,7 +3,7 @@
   nice -n 10 python3 tools/sim_follow_batch.py examples/line_follow/try_follow_line.py --seeds 0:20
   nice -n 10 python3 tools/sim_follow_batch.py prog.py --seeds 20:40 --start ccw --why
 
-A run passes (ok) when the axle ends within 6 cm of the far end of the line (the T for 'ccw', the free end for
+A run passes (ok) when the axle ends within 6 cm (--near) of the far end of the line (the T for 'ccw', the free end for
 'cw'), it never left the mat and no end was called anywhere else (false_end of sim_line.py). The program may
 stop by itself (follow_line) or keep running (a block program): the last trace pose counts. Each failure is put
 in one class: false_end (an end called away from the ends), off_mat, short (stopped before the far end),
@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 import sim_line as L  # noqa: E402
 
 
-def classify(res, sim, start):
+def classify(res, sim, start, near=6.0):
     far = L.PATH[-1] if start == 'ccw' else L.PATH[0]
     far_s = L.PATH_LEN if start == 'ccw' else 0.0
     tr = sim.trace
@@ -31,7 +31,7 @@ def classify(res, sim, start):
         why = 'false_end'
     elif res['off_mat']:
         why = 'off_mat'
-    elif dist <= 6:
+    elif dist <= near:
         why = 'ok'
     elif reached:
         why = 'past'
@@ -43,18 +43,18 @@ def classify(res, sim, start):
 
 
 def job(args):
-    path, start, seed, eye, t_max, sets = args
+    path, start, seed, eye, t_max, sets, near, noise = args
     src = open(path, encoding='utf-8').read()
     if sets:
         src = L.override(src, sets)
-    res, sim = L.run_one(src, start=start, eye=eye, seed=seed, noise=True, t_max=t_max)
-    why, dist, prog = classify(res, sim, start)
+    res, sim = L.run_one(src, start=start, eye=eye, seed=seed, noise=noise, t_max=t_max)
+    why, dist, prog = classify(res, sim, start, near)
     lf = [l for l in res['log'] if l.startswith('LF')][-8:]
     return start, seed, why, round(dist, 1), round(prog, 1), lf
 
 
-def run(path, starts, seeds, eye=16.1, t_max=90.0, sets=None, procs=3):
-    jobs = [(path, st, sd, eye, t_max, sets or {}) for st in starts for sd in seeds]
+def run(path, starts, seeds, eye=16.1, t_max=90.0, sets=None, procs=3, near=6.0, noise=True):
+    jobs = [(path, st, sd, eye, t_max, sets or {}, near, noise) for st in starts for sd in seeds]
     with mp.get_context('fork').Pool(procs) as pool:
         return pool.map(job, jobs)
 
@@ -69,11 +69,15 @@ def main():
     ap.add_argument('--set', action='append', default=[], help='NAME=value: change a constant of the program')
     ap.add_argument('--procs', type=int, default=3)
     ap.add_argument('--why', action='store_true')
+    ap.add_argument('--noise', default='all', help="all (default), or a comma list of start, read, slip, body")
+    ap.add_argument('--near', type=float, default=6.0, help='cm: the axle ends this close to the far end (block '
+                    'programs stop when the eyes, 16 cm ahead, run off the end: 12)')
     a = ap.parse_args()
     lo, hi = (int(v) for v in a.seeds.split(':'))
     starts = ('ccw', 'cw') if a.start == 'both' else (a.start,)
     sets = dict(s.split('=', 1) for s in a.set)
-    out = run(a.program, starts, range(lo, hi), a.eye, a.t_max, sets, a.procs)
+    out = run(a.program, starts, range(lo, hi), a.eye, a.t_max, sets, a.procs, a.near,
+              True if a.noise == 'all' else a.noise)
     for st in starts:
         rows = [r for r in out if r[0] == st]
         ok = sum(1 for r in rows if r[2] == 'ok')
