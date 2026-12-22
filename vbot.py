@@ -1329,5 +1329,79 @@ robot = VisionBot()
 
 
 def stop_all():
-    # called by the OhStem app when the program is stopped (same hook as the Rover extension)
+    # The OhStem app runs exec('try: stop_all()\nexcept: pass') after Ctrl-C (same hook as the Rover extension).
+    # Not enough on its own: on the robot (22/12/2026) the app's Stop left the wheels running, the stop_all() that
+    # ran was the empty one of the firmware boot.py. The motors are cut by run_loop() below, at the Ctrl-C itself.
     robot.stop_now()
+
+
+# ---------------------------------------------------------------------- app Stop button: cut the motors at Ctrl-C
+#
+# The app's Stop sends Ctrl-C (0x03). The KeyboardInterrupt ends the firmware's run_loop() ("App stopped"), and
+# from then on no code of the program runs any more: the MDV2 driver keeps the last wheel command and M3/M4 keep
+# their ESP32 PWM. The driver has no timeout register (vbot_mdv2.py, visionbot_espcam/mdv2_rev_f.py), so the only
+# sure place to stop them is the unwinding of that run_loop() call. Programs (blocks and hand written) do
+# `from vbot import *` then `from yolo_uno import *` and end with run_loop(main()): vbot replaces
+# yolo_uno.run_loop by the wrapper below at import, and exports the wrapper too (for the opposite import order).
+# Reasons and the robot check: docs/step2-sensors.md, "Nút dừng của app".
+
+
+def _halt_motors():
+    # robot.stop_now() with Ctrl-C off: the app sends 0x03 up to 3 times (it waits for '>>> ', the raw REPL only
+    # prints '>'), a second KeyboardInterrupt must not cut the stop half way
+    mp = None
+    try:
+        import micropython
+        mp = micropython
+        mp.kbd_intr(-1)
+    except (ImportError, AttributeError):
+        mp = None
+    try:
+        for _ in range(3):
+            try:
+                robot.stop_now()  # M4 off (ESP32 pins first), E1 E2 off, every command cut
+                md = robot._md
+                if md is not None:
+                    # then brake the wheels 150 ms like robot.stop(), so a fast robot does not roll on, and release
+                    try:
+                        md.brake(_BOTH)
+                        time.sleep_ms(150)
+                    except Exception:
+                        pass
+                    try:
+                        md.stop(_BOTH)
+                    except Exception:
+                        pass
+                break
+            except KeyboardInterrupt:
+                pass  # raised before kbd_intr(-1) took effect: stop again
+    finally:
+        if mp is not None:
+            mp.kbd_intr(3)
+
+
+def _firmware_run_loop():
+    import yolo_uno
+    return getattr(yolo_uno, '_vbot_run_loop', None) or yolo_uno.run_loop
+
+
+def run_loop(main):
+    # yolo_uno.run_loop(main), then all motors off however it ends (app Stop, error, end of program)
+    try:
+        _firmware_run_loop()(main)
+    finally:
+        _halt_motors()
+
+
+def _guard_app_stop():
+    try:
+        import yolo_uno
+    except ImportError:
+        return False  # CPython simulation or a firmware without yolo_uno: nothing to wrap
+    if getattr(yolo_uno, '_vbot_run_loop', None) is None and hasattr(yolo_uno, 'run_loop'):
+        yolo_uno._vbot_run_loop = yolo_uno.run_loop
+        yolo_uno.run_loop = run_loop
+    return True
+
+
+_guard_app_stop()

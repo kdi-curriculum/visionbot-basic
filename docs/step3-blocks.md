@@ -114,6 +114,9 @@ App tìm extension theo link repo; link dẫn tới nhánh `main`, còn khối �
 4. Chương trình 3, càng: mở càng, đóng càng, đóng càng lần nữa; mở càng khi robot đang "di chuyển tới tốc độ 30" (robot phải dừng rồi mới mở).
 5. Chương trình 4, line và màu: lặp lại mãi, in "cảm biến line đọc giá trị S3", "cảm biến line phát hiện ○●●○○"; học màu ("đặt biến màu đỏ thành cảm biến màu" khi đặt trên giấy đỏ) rồi in "đang thấy màu (biến)" và "đang thấy màu đỏ" khi đưa qua các màu.
 6. Xem dòng in `VisionBot: ...` trong cửa sổ terminal của app (nhắc khởi tạo, thiếu cảm biến, dừng vì bị chặn).
-7. Bấm nút dừng chương trình của app khi robot đang chạy: bánh và càng phải tắt (`stop_all()`).
+7. Nút Dừng của app (sửa sau sự cố 22/12, `docs/step2-sensors.md` mục "Nút dừng của app"). Khi bấm Dừng, app gửi Ctrl-C, `run_loop()` của firmware in `App stopped`, robot in lời chào MicroPython, rồi app mới chạy `exec('try: stop_all()\nexcept: pass')`. Lúc đó `stop_all()` chạy được là bản rỗng của `boot.py`, nên **không dựa vào `stop_all()`**: `vbot` tắt motor ngay lúc Ctrl-C, ở cuối `run_loop()` đã bọc. Kiểm, robot kê bánh lên trước rồi mới đặt xuống sàn trống, có người chặn phía trước:
+   - Bánh: chương trình `await robot.setup(E1, E2)`, `await robot.set_wheels(20, 20)`, rồi lặp chờ. Chạy 2 s rồi bấm Dừng. Bánh phải đứng trong khoảng 0,5 s sau khi bấm (BLE tới robot khoảng 0,1 đến 0,3 s, phanh 150 ms), robot đi thêm dưới 3 cm. Terminal có `App stopped`. Lặp 3 lần, thêm 1 lần ở `set_wheels(60, 60)`.
+   - Càng: chương trình `await robot.gripper('open')` khi càng đang đóng, bấm Dừng sau khoảng 1 s: M4 phải tắt ngay, càng dừng giữa chừng.
+   - Bấm Dừng lúc robot đang khởi tạo (chưa chạy bánh): không lỗi, bánh không chạy.
 
 Ghi lại chỗ nào lệch (khối, chữ, icon, hành vi) để sửa trước khi merge.
