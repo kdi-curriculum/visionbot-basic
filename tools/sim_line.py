@@ -298,7 +298,7 @@ def override(src, sets):
 
 class Sim:
     def __init__(self, src, start='ccw', eye=15.0, seed=0, noise=False, t_max=150.0, trace=False, eye_err=0.0,
-                 pose=None):
+                 pose=None, loop_ms=None):
         self.src = src
         self.eye = eye
         self.rng = random.Random(seed)
@@ -330,6 +330,8 @@ class Sim:
         else:
             self.misread = 0.0
             self.loop_ms = 19.6
+        if loop_ms:
+            self.loop_ms = loop_ms + (self.loop_ms - 19.6 if noise else 0.0)
         self.start = start
         self.start_pose = (x, y, h)
         self.nz = nz
@@ -578,14 +580,14 @@ def summary(results):
 
 
 def _job(args):
-    path, sets, start, eye, seed, noise, eye_err = args
-    res, _ = run_one(path, sets, start=start, eye=eye, seed=seed, noise=noise, eye_err=eye_err)
+    path, sets, start, eye, seed, noise, eye_err, loop_ms = args
+    res, _ = run_one(path, sets, start=start, eye=eye, seed=seed, noise=noise, eye_err=eye_err, loop_ms=loop_ms)
     res.pop('log', None)
     return dict(res, start=start, seed=seed, eye=eye)
 
 
-def batch(path, sets=None, starts=('ccw', 'cw'), eye=15.0, seeds=1, noise=False, eye_err=0.0, procs=3):
-    jobs = [(path, sets or {}, st, eye, sd, noise, eye_err) for st in starts for sd in range(seeds)]
+def batch(path, sets=None, starts=('ccw', 'cw'), eye=15.0, seeds=1, noise=False, eye_err=0.0, procs=3, loop_ms=None):
+    jobs = [(path, sets or {}, st, eye, sd, noise, eye_err, loop_ms) for st in starts for sd in range(seeds)]
     if procs > 1 and len(jobs) > 1:
         import multiprocessing as mp
         with mp.get_context('fork').Pool(procs) as pool:
@@ -597,7 +599,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('program')
     ap.add_argument('--set', action='append', default=[], help='NAME=value: change a constant of the program')
-    ap.add_argument('--eye', type=float, default=15.0, help='real eye row distance from the axle (cm)')
+    ap.add_argument('--eye', type=float, default=16.1, help='real eye row distance from the axle (cm; CAD 22/12: 16.1)')
     ap.add_argument('--eye-err', type=float, default=0.0, help='real minus programmed eye distance (cm)')
     ap.add_argument('--start', choices=['ccw', 'cw', 'both'], default='both')
     ap.add_argument('--seeds', type=int, default=1)
@@ -608,6 +610,7 @@ def main():
     ap.add_argument('--log', action='store_true', help='print the program output of single runs')
     ap.add_argument('--pose', help='x,y,heading: start pose of the axle instead of --start (track frame)')
     ap.add_argument('--t-max', type=float, default=150.0)
+    ap.add_argument('--loop-ms', type=float, help='program loop period on the robot (default 19.6 ms; heavy programs are slower)')
     ap.add_argument('--rot-tau', type=float, default=ROT_TAU[0])
     ap.add_argument('--arc-slip', type=float, default=ARC_SLIP[0])
     a = ap.parse_args()
@@ -619,7 +622,7 @@ def main():
         for st in starts:
             pose = tuple(float(v) for v in a.pose.split(',')) if a.pose else None
             res, sim = run_one(a.program, sets, start=st, eye=a.eye, seed=0, noise=a.noise, eye_err=a.eye_err,
-                               pose=pose, t_max=a.t_max)
+                               pose=pose, t_max=a.t_max, loop_ms=a.loop_ms)
             if a.log:
                 print('\n'.join(res['log']))
             res.pop('log')
@@ -629,7 +632,7 @@ def main():
                 json.dump({'trace': sim.trace, 'captures': sim.captures, 'start': st, 'program': a.program,
                            'sets': sets, 'eye': a.eye}, open(p, 'w'))
         return 0
-    res = batch(a.program, sets, starts, a.eye, a.seeds, a.noise, a.eye_err, a.procs)
+    res = batch(a.program, sets, starts, a.eye, a.seeds, a.noise, a.eye_err, a.procs, a.loop_ms)
     for st in starts:
         rs = [r for r in res if r['start'] == st]
         print(st, json.dumps(summary(rs), ensure_ascii=False))

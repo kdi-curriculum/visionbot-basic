@@ -144,12 +144,40 @@ PD với K 4 giữ trục đều hơn K 8 (lf2) nhưng vẫn cắt vào trong cu
 
 | Thứ tự | File | Đặt trước khi chạy | Mô phỏng kì vọng (mắt 15 cm) |
 |---|---|---|---|
-| 1 | `examples/line_follow/lf_map.py` | Đo, sửa `EYE`. Trục bánh trên vạch ở đầu tự do, mũi theo vạch | Không nhiễu: xong 1 vòng cả hai chiều; lệch bám đường trung vị 0,7 cm, lớn nhất 3,7 cm; 75 đến 85 s; 15 đến 16 lần quét ở lượt đi (kể cả 2 lần ở cuối đường), lượt về không quét. Có nhiễu: xong 69% |
+| 1 | `examples/line_follow/lf_map.py` (dán bản `tools/app_code.py`) | `EYE` 16,1. Trục bánh trên vạch ở đầu tự do, mũi theo vạch | Không nhiễu: xong 1 vòng cả hai chiều; lệch bám đường trung vị 0,7 cm, lớn nhất 3,7 cm; 75 đến 85 s; 15 đến 16 lần quét ở lượt đi (kể cả 2 lần ở cuối đường), lượt về không quét. Có nhiễu: xong 69% |
 | 2 | `examples/line_follow/lf_pd.py` | Như trên | Không nhiễu: xong 1 vòng; lệch trung vị 3,8 cm, lớn nhất 5,8 cm (cắt trong cua); 45 s. Có nhiễu: xong 33% |
 
 Giới hạn an toàn có trong cả hai: dừng khi vùng tối rộng (4 mắt trở lên) dài quá `WIDE` cm (ra khỏi thảm, băng keo), quá `MAX_CM` cm quãng đường, quá `MAX_SCANS` (hay `MAX_FINDS`) lần quét, quét không thấy vạch lúc xuất phát hay sau khi quay đầu. Log ngắn: `examples/line_follow/README.md`.
 
 Khi chạy thật nên ghi lại: log terminal (các dòng `Q`, `LF`) và video để đo lệch trục bằng `axle_err.py`. Nếu robot dừng ở cua với "cuối đường": tăng `NEAR` (60 đến 70) hay `BACK`. Nếu bắt nhầm vạch ngang: giảm `NEAR`. Nếu trục lệch ra ngoài sau mỗi lần quay tại chỗ: đo lại tâm quay (`PIVOT`).
+
+## Chạy thật 22/12 và sửa (bản `lf_map.py` sau PR #9 head 7e6a25d)
+
+Claude chạy `lf_map.py` 3 lượt chiều 1 (xuất phát đầu tự do), thư viện `main` 0f056a6, robot chạy MicroPython 1.22.2. Video, trace camera, log: `results/video/1222_0951*_lfmap_*`, `1222_1014*`, `1222_1016*` (không có trong git). Cả 3 lượt hỏng ở cua phải đầu tiên.
+
+| Hiện tượng | Nguyên nhân | Sửa |
+|---|---|---|
+| Robot đứng yên khoảng 25 giây sau khi bấm Run | Không phải logic dò line. Thời gian từ lúc bấm Run tới lúc robot nhúc nhích tỉ lệ với cỡ file: `lf_map.py` (20 KB) cả 3 lượt đều 25,7 đến 25,9 s; các chương trình nhỏ (`loop_setwheels15`, `stoptest`, `pos_start`, khoảng 1 KB) 3,0 đến 3,5 s. App gửi mã qua BLE khoảng 1 KB/s. Log in `SETUP ms 1218` và `SEED` xong ngay, tức chương trình chỉ bắt đầu chạy ở cuối khoảng chờ. | `tools/app_code.py` bỏ chú thích và thụt lề còn 1 dấu cách: `lf_map.py` 23,6 KB còn 12,5 KB (chờ ước khoảng 13 s). Chạy trên mô phỏng cho cùng kết quả với bản đầy đủ. |
+| Sau lần quét đầu, robot không đi theo cung mà đi gần như thẳng, rồi ra ngoài cua | Lỗi tính hướng sau khi quét. Lúc quét xong robot đang xoay 30 đến 45° về phía cua; quay tại chỗ quanh điểm 3,4 cm phía trước làm trục dời 1 đến 2,5 cm sang phải. Chương trình tính góc quay về điểm bám từ chỗ trục **đang lệch** đó, nên sau khi quay về (trục về lại chỗ cũ) mũi xe lệch trái thêm khoảng 10° so với điểm bám. Camera: sau quét, hướng xe +21 đến +24° so với trước quét (cần khoảng +11°). Pure pursuit sau đó phải bẻ phải, xe lỡ cua. Mô phỏng cũng có lỗi này (cùng +24°), nhưng xe mô phỏng dừng quét lại sau 6 cm và cứu được. | `face(x, y)`: tính hướng cần quay từ chỗ trục sẽ đứng **sau khi quay** (lặp 4 lần theo tâm quay `PIVOT`); điểm bám chọn từ chỗ trục trước khi quét. Dùng cho mọi lần quay tại chỗ về một điểm. |
+| Dừng lượt 3 ở x = 66,6 | Vùng an toàn của `app_run.py` (x ≤ 66). Đỉnh cua phải: trục trên vạch ở x khoảng 64 đến 65 (toạ độ sàn), nên chỉ còn 1 đến 2 cm. | Đề xuất nới vùng an toàn bên phải lên khoảng 70 (băng keo xanh bắt đầu ở x khoảng 68,5) khi chạy `lf_map.py`. |
+
+Sửa thêm trong lần này:
+
+- `EYE = 16,1` (CAD của giá cảm biến, Thắng chốt) trong `lf_map.py` và `lf_pd.py`. Ở 16,1 cm, khi trục trên vạch thì mắt lệch ra ngoài cua khoảng 7 cm, tức chạy đúng trên băng keo xanh ở cua phải.
+- Lượt về theo đường nhớ không còn dừng vì "vùng tối rộng" (mắt chạy trên băng keo ngoài cua). Thay bằng an toàn mới: trục cách đường nhớ quá `OFF_MAP` = 8 cm thì dừng.
+- Ở chữ T, điểm cuối lấy theo chỗ mắt thấy vạch rộng cuối cùng (đường nhớ dừng trước T vài cm vì mắt không ghi điểm trên thanh ngang).
+- Log có giờ (`T<ms từ lúc follow>`) ở mỗi lần đổi trạng thái: `FOLLOW`, `SEED`, `STOP` (lí do dừng quét: `rem` đường nhớ còn lại, `early` vạch trôi ra mép), `SCAN n at x y h side`, `SCAN n end -> góc, điểm`, `BACK`, `ARC k along map turn`, `BEHIND`, `END`, `END at T`, `TURN180`, `REUSE`, `DONE`; và `LOOP <ms>`: thời gian trung bình một vòng lặp bám đường, in sau mỗi 100 vòng liền không dừng.
+
+Mô phỏng với `EYE` 16,1 (mắt thật 16,1 cm), bản sau sửa:
+
+| Vòng lặp chương trình | Không nhiễu | Có nhiễu (32 lượt): xong; lệch bám đường trung vị; lớn nhất (trung vị) | Thời gian |
+|---|---|---|---|
+| 20 ms (giả định cũ) | 2/2 xong; 0,9; 4,3 cm | 66%; 0,9; 4,9 cm | 81 s |
+| 60 ms (nếu robot chậm hơn) | 2/2 xong; 0,9; 4,5 cm | 56%; 0,9; 4,4 cm | 87 s |
+
+`lf_pd.py` với `EYE` 16,1 (bản so sánh): chiều ngược kim xong, lệch trung vị 4,2 cm (cắt trong cua như dự đoán); chiều thuận kim quay đầu xong không bắt lại vạch.
+
+Chưa biết thời gian một vòng lặp thật của `lf_map.py`: dòng `LOOP` trong lần chạy sau sẽ cho biết. Nếu trên khoảng 40 ms thì chạy lại mô phỏng với `--loop-ms` đó.
 
 ## Đề xuất khối dò line trong thư viện
 

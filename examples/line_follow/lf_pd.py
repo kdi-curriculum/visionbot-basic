@@ -13,7 +13,7 @@ import time
 SP = 20        # tốc độ
 K = 4          # hệ số P (lf2: 8; mô phỏng mắt 15 cm: 4 tốt hơn)
 KD = 0         # hệ số D (theo lần đọc)
-EYE = 15       # cm, hàng mắt cách trục bánh
+EYE = 16.1     # cm, hàng mắt cách trục bánh (CAD giá cảm biến, Thắng chốt 22/12)
 TURN = 20      # tốc độ quay tại chỗ khi tìm vạch
 NEAR = 55      # độ, tìm về phía vạch trôi ra
 FAR = 20       # độ, tìm về phía kia
@@ -26,6 +26,14 @@ MAX_CM = 600   # an toàn
 MAX_FINDS = 40  # an toàn: số lần tìm lại vạch tối đa
 
 
+T0 = [0]
+
+
+def log(*a):
+    # một dòng log có giờ (ms từ lúc bắt đầu follow)
+    print('T%d' % time.ticks_diff(time.ticks_ms(), T0[0]), *a)
+
+
 def eyes():
     return robot._line5().values()
 
@@ -35,6 +43,13 @@ def err(v):
 
 
 async def find(side):
+    log('FIND side', side, 'at %.1f cm' % robot.distance())
+    ok = await find1(side)
+    log('FIND', 'ok' if ok else 'none')
+    return ok
+
+
+async def find1(side):
     # quay tại chỗ tìm vạch: về phía side (1 trái, -1 phải, 0 không biết) tới NEAR độ, rồi phía kia FAR độ.
     # Thấy mắt giữa trên vạch thì dừng, trả True; không thấy thì quay về hướng cũ, trả False.
     a0 = robot.angle()
@@ -78,11 +93,20 @@ async def follow():
     lost_at = None
     lost_n = 0
     bent_at = 0.0
+    T0[0] = time.ticks_ms()
+    log('FOLLOW EYE', EYE, 'SP', SP, 'K', K)
+    loops = 0
+    t_loop = time.ticks_ms()
     if sum(eyes()) == 0 and not await find(0):
         print('LF dừng: không thấy vạch lúc xuất phát')
         return
     while legs < LEGS:
         dist = robot.distance()
+        loops += 1
+        if loops == 100:
+            log('LOOP %d ms, %.1f cm' % (time.ticks_diff(time.ticks_ms(), t_loop) // 100, dist))
+            loops = 0
+            t_loop = time.ticks_ms()
         if dist > MAX_CM or finds > MAX_FINDS:
             print('LF dừng: quá quãng đường hay quá nhiều lần tìm vạch'); break
         v = eyes(); n = sum(v)
@@ -90,6 +114,7 @@ async def follow():
             if wide_at is None:
                 wide_at = dist
                 wide_ok = dist - bent_at > STRAIGHT_CM
+                log('WIDE at %.1f cm, straight %d' % (dist, wide_ok))
             if dist - wide_at > WIDE:
                 await robot.stop()
                 print('LF dừng: vạch rộng quá %d cm ở %.1f cm' % (WIDE, dist)); break
@@ -130,20 +155,25 @@ async def follow():
                 lost_at = None
                 lost_n = 0
                 wide_end = None
+                loops = 0
+                t_loop = time.ticks_ms()
                 continue
             end = lost_at                 # không tìm lại được: cuối đường
         legs += 1
         print('LF cuối đường, lượt %d, %.1f cm' % (legs, robot.distance()))
+        log('END', legs, 'T' if t_end else 'free end')
         cm = end + EYE - robot.distance() - (2 * PIVOT if legs < LEGS else 0)
         if cm > 0.5:
             await robot.move_distance('forward', cm, SP)
         if legs >= LEGS:
             break
+        log('TURN180')
         await robot.turn_angle('right', 180, TURN + 10)
         if sum(eyes()) == 0 and not await find(0):
             print('LF dừng: quay đầu xong không thấy vạch'); break
         wide_end = None; lost_at = None; lost_n = 0; cu = 0; bent_at = robot.distance()
     await robot.stop()
+    log('DONE')
     print('LF kết thúc: lượt %d, tìm lại vạch %d lần, %.1f cm' % (legs, finds, robot.distance()))
 
 

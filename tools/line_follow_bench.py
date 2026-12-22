@@ -39,6 +39,8 @@ EYES = {
 
 def row(label, prog, sets, seeds, eye=15.0, eye_err=0.0, noise=True):
     path = prog if os.path.isabs(prog) else os.path.join(EX, prog)
+    if 'EYE' not in sets and 'lf2_app' not in prog:
+        sets = dict(sets, EYE=eye)   # the program believes the real eye distance (bảng trong báo cáo: 15 cm)
     nom = L.batch(path, sets, ('ccw', 'cw'), eye, 1, False, eye_err, 2)
     noi = L.batch(path, sets, ('ccw', 'cw'), eye, seeds, noise, eye_err, 3) if seeds else []
     return {'label': label, 'prog': prog, 'sets': sets, 'eye': eye, 'eye_err': eye_err, 'noise_kind': noise,

@@ -14,7 +14,7 @@ import time
 #   180 độ, chạy về (LEGS lượt).
 SP = 15          # tốc độ khi bám đường
 TURN = 20        # tốc độ quay tại chỗ khi quét
-EYE = 15.0       # cm, hàng mắt dò line trước trục bánh
+EYE = 16.1       # cm, hàng mắt dò line trước trục bánh (CAD giá cảm biến, Thắng chốt 22/12)
 PITCH = 0.87     # cm giữa hai mắt
 LOOK = 6.0       # cm, điểm bám trên đường đã nhớ cách trục chừng này
 MARGIN = 3.0     # cm, đường đã nhớ phía trước trục ngắn hơn chừng này thì dừng quét
@@ -26,6 +26,7 @@ GATE = 1.0       # cm, điểm mắt thấy lệch khỏi hướng cuối đư�
 SWEPT = 1.7      # cm, khi quét vạch phải trôi qua hàng mắt ít nhất chừng này mới tính là cắt qua vạch
 BACK = 5         # cm, quét không thấy thì lùi chừng này quét lại một lần
 PIVOT = 3.4      # cm, tâm quay tại chỗ nằm trước trục (đo 29/11), dùng để tính vị trí trục khi quay
+OFF_MAP = 8      # cm, trục cách điểm gần nhất của đường nhớ quá chừng này thì dừng (an toàn)
 WIDE = 15        # cm, mắt thấy vùng tối rộng (4 mắt trở lên) dài hơn chừng này là ra khỏi thảm: dừng
 REUSE = 1        # 1: lượt về đi lại theo đường đã nhớ ở lượt đi (không quét; mắt chỉ để chỉnh vị trí)
 LEGS = 2         # 1 lượt = tới cuối đường; 2 = "1 vòng" (tới cuối, quay đầu, về)
@@ -38,7 +39,12 @@ MX = []
 MY = []
 MK = []                      # 1: điểm mắt thấy thật, 0: điểm nội suy (cung nối tới điểm quét)
 MI = [0]                     # chỉ số điểm đã nhớ gần trục nhất
-ST = {'scans': 0, 'reject': 0, 'side': 0, 'arc': 0, 'arc_at': 0}
+ST = {'scans': 0, 'reject': 0, 'side': 0, 'arc': 0, 'arc_at': 0, 't0': 0}
+
+
+def log(*a):
+    # một dòng log có giờ (ms từ lúc bắt đầu follow)
+    print('T%d' % time.ticks_diff(time.ticks_ms(), ST['t0']), *a)
 
 
 def odo(pivot=False):
@@ -210,6 +216,23 @@ def rel_angle(px, py):
     return a
 
 
+def face(x, y):
+    # góc (độ, trái dương) cần quay tại chỗ để mũi hướng vào điểm (x, y). Quay tại chỗ thì trục dời theo tâm quay
+    # (PIVOT cm phía trước), nên tính hướng từ chỗ trục sẽ đứng sau khi quay, không phải chỗ trục đang đứng.
+    h0 = P[2]
+    h = math.atan2(y - P[1], x - P[0])
+    for _ in range(4):
+        ax = P[0] + PIVOT * (math.cos(h0) - math.cos(h))
+        ay = P[1] + PIVOT * (math.sin(h0) - math.sin(h))
+        h = math.atan2(y - ay, x - ax)
+    a = math.degrees(h - h0)
+    while a > 180:
+        a -= 360
+    while a < -180:
+        a += 360
+    return a
+
+
 async def turn_to(deg):
     # quay tại chỗ deg độ (trái dương), chính xác theo cảm biến góc
     while deg > 180:
@@ -302,6 +325,7 @@ async def scan1():
     ST['scans'] += 1
     ST['h0'] = P[2]
     side = scan_side()
+    log('SCAN', ST['scans'], 'at %.1f %.1f h %.0f side %d' % (P[0], P[1], math.degrees(P[2]), side))
 
     def ok_side(x, y):
         return True
@@ -311,8 +335,8 @@ async def scan1():
         best = await sweep(to, ok_side)
         if best is not None:
             break
-    print('Q %.0f %.0f side %d -> %s' % (P[0], P[1], side,
-          'none' if best is None else '%.0f' % (rel_angle(best[0], best[1]) + math.degrees(P[2] - ST['h0']))))
+    log('SCAN', ST['scans'], 'end ->', 'none' if best is None else '%.0f deg, %.1f %.1f' % (
+        rel_angle(best[0], best[1]) + math.degrees(P[2] - ST['h0']), best[0], best[1]))
     if best is None:
         await turn_to(math.degrees(ST['h0'] - P[2]))
     return best
@@ -321,10 +345,13 @@ async def scan1():
 async def scan():
     # quét; không thấy thì lùi BACK cm quét lại một lần (vạch kế tiếp có thể trùng chỗ giao với vạch ngang,
     # hay một lần đọc sai làm hỏng lần cắt vạch)
+    ST['a0'] = (P[0], P[1])     # chỗ trục trước khi quét (quay tại chỗ làm trục dời, quay về thì về lại)
     p = await scan1()
     if p is None and BACK > 0:
+        log('BACK', BACK)
         await robot.move_distance('backward', BACK, SP)
         odo()
+        ST['a0'] = (P[0], P[1])
         p = await scan1()
     ST['side'] = 0
     return p
@@ -355,6 +382,17 @@ def ahead():
     return j, rem
 
 
+def off_map():
+    # bình phương khoảng cách từ trục tới điểm gần nhất của đường nhớ quanh chỗ đang bám
+    i = MI[0]
+    best = 1e9
+    for k in range(max(0, i - 10), min(len(MX), i + 40)):
+        d = (MX[k] - P[0]) ** 2 + (MY[k] - P[1]) ** 2
+        if d < best:
+            best = d
+    return best
+
+
 async def seed():
     # bắt đầu một lượt (trục đang trên vạch): tìm vạch trước mặt, nhớ đoạn thẳng từ trục tới đó
     del MX[:]
@@ -379,7 +417,7 @@ async def seed():
         del MX[:]
         del MY[:]
         del MK[:]
-        await turn_to(rel_angle(px, py))
+        await turn_to(face(px, py))
     add_point(P[0], P[1])
     for i in range(1, 16):
         add_point(P[0] + (px - P[0]) * i / 15, P[1] + (py - P[1]) * i / 15)
@@ -432,12 +470,25 @@ async def follow():
     reuse = False
     tracking = False  # mắt đang thấy vạch liền mạch từ giữa hàng
     last_pos = None
-    if not await seed():
+    ST['t0'] = time.ticks_ms()
+    log('FOLLOW EYE', EYE, 'SP', SP)
+    ok = await seed()
+    log('SEED', ok, len(MX))
+    if not ok:
         print('LF dừng: không thấy vạch lúc xuất phát')
         await robot.stop()
         return
+    loops = 0
+    t_loop = time.ticks_ms()
     while legs < LEGS:
         odo()
+        if loops == 0:
+            t_loop = time.ticks_ms()
+        loops += 1
+        if loops == 101:
+            # thời gian một vòng lặp bám đường (mô phỏng giả định khoảng 20 ms)
+            log('LOOP %d ms, at %.1f %.1f, map %d' % (time.ticks_diff(time.ticks_ms(), t_loop) // 100, P[0], P[1], len(MX)))
+            loops = 0
         if robot.distance() > MAX_CM:
             print('LF dừng: quá quãng đường')
             break
@@ -449,9 +500,13 @@ async def follow():
         if k == 2:
             edge = 0
             ST['side'] = 0      # vạch ngang, chữ T: mất vạch sau đó không phải vào cua
+            if not reuse:
+                ST['wide'] = eye_point(0.0)   # chỗ vạch rộng cuối cùng mắt thấy (chữ T ở cuối đường)
             if wide_at is None:
                 wide_at = robot.distance()
-            if robot.distance() - wide_at > WIDE:
+            # lượt về theo đường nhớ: mắt có thể chạy trên băng keo ngoài cua (mắt 16 cm lệch ra ngoài 7 cm),
+            # nên không xét vùng tối rộng; an toàn bằng khoảng cách trục tới đường nhớ (dưới)
+            if not reuse and robot.distance() - wide_at > WIDE:
                 print('LF dừng: vùng tối rộng quá %d cm' % WIDE)
                 break
         else:
@@ -484,10 +539,15 @@ async def follow():
             if lost_at is None:
                 lost_at = robot.distance()
         j, rem = ahead()
+        if off_map() > OFF_MAP * OFF_MAP:
+            print('LF dừng: trục rời đường nhớ quá %d cm' % OFF_MAP)
+            break
         early = not reuse and ST['side'] != 0 and lost_at is not None and robot.distance() - lost_at > LOST_CM
         if rem < MARGIN or early:
             await robot.stop()
             odo()
+            log('STOP rem %.1f early %d side %d map %d' % (rem, early, ST['side'], len(MX)))
+            loops = 0
             p = None if reuse else await scan()
             lost_at = None
             tracking = False
@@ -495,8 +555,21 @@ async def follow():
             if p is None:
                 legs += 1
                 print('LF cuối đường, lượt %d, %.1f cm, quét %d' % (legs, robot.distance(), ST['scans']))
-                # trục tới điểm cuối (đi thẳng theo hướng hiện tại một đoạn bằng khoảng tiến tới điểm cuối)
-                along = (MX[-1] - P[0]) * math.cos(P[2]) + (MY[-1] - P[1]) * math.sin(P[2])
+                log('END', legs)
+                # trục tới điểm cuối (đi thẳng theo hướng hiện tại một đoạn bằng khoảng tiến tới điểm cuối).
+                # Điểm cuối: cuối đường đã nhớ, hay chữ T nếu mắt vừa thấy vạch rộng ngay sau đó (mắt không ghi
+                # điểm trên thanh ngang chữ T nên đường nhớ dừng trước T vài cm)
+                ex, ey = MX[-1], MY[-1]
+                w = ST.get('wide')
+                if w is not None and not reuse:
+                    tx, ty = end_dir()
+                    dw = (w[0] - ex) * tx + (w[1] - ey) * ty
+                    lw = abs(tx * (w[1] - ey) - ty * (w[0] - ex))
+                    if 0 < dw < 10 and lw < 3:
+                        ex, ey = ex + dw * tx, ey + dw * ty
+                        add_point(ex, ey)
+                        log('END at T +%.1f' % dw)
+                along = (ex - P[0]) * math.cos(P[2]) + (ey - P[1]) * math.sin(P[2])
                 if legs < LEGS:
                     along -= 2 * PIVOT  # quay 180 độ quanh điểm PIVOT phía trước: trục tiến thêm 2 PIVOT
                 if along > 0.5:
@@ -506,9 +579,12 @@ async def follow():
                 odo()
                 if legs >= LEGS:
                     break
+                log('TURN180')
                 await robot.turn_angle('right', 180, TURN + 10)
                 odo(True)
+                ST['wide'] = None
                 if REUSE:
+                    log('REUSE map', MI[0] + 1)
                     reverse_map()
                     reuse = True
                     continue
@@ -517,15 +593,19 @@ async def follow():
                     break
                 continue
             drop_guess()
-            if arc_k(p[0], p[1])[1] > 0.5:
+            k_arc, along = arc_k(p[0], p[1])
+            if along > 0.5:
                 extend_arc(p[0], p[1])
-            ahead()
-            i = MI[0]
+            # điểm bám tính từ chỗ trục trước khi quét (sau khi quay về, trục về gần chỗ đó), rồi quay mũi vào nó
+            ax, ay = ST['a0']
             n = len(MX)
-            jj = i
-            while jj < n - 1 and (MX[jj] - P[0]) ** 2 + (MY[jj] - P[1]) ** 2 < LOOK * LOOK:
+            jj = MI[0]
+            while jj < n - 1 and (MX[jj] - ax) ** 2 + (MY[jj] - ay) ** 2 < LOOK * LOOK:
                 jj += 1
-            await turn_to(rel_angle(MX[jj], MY[jj]))
+            a = face(MX[jj], MY[jj])
+            log('ARC k %.3f along %.1f map %d turn %.0f' % (k_arc, along, n, a))
+            await turn_to(a)
+            ahead()
             continue
         tx = MX[j] - P[0]
         ty = MY[j] - P[1]
@@ -535,7 +615,9 @@ async def follow():
         yr = -tx * s + ty * c
         d2 = xr * xr + yr * yr
         if xr <= 0.3:
-            await turn_to(math.degrees(math.atan2(yr, xr)))
+            await robot.stop()
+            log('BEHIND turn')
+            await turn_to(face(MX[j], MY[j]))
             continue
         q = TRACK * yr / d2      # = độ cong * TRACK / 2
         if q > 1.2:
@@ -545,6 +627,7 @@ async def follow():
         await robot.set_wheels(SP * (1 - q), SP * (1 + q))
         await asleep_ms(3)
     await robot.stop()
+    log('DONE')
     print('LF kết thúc: lượt %d, quét %d, bỏ %d điểm, %.1f cm' % (legs, ST['scans'], ST['reject'], robot.distance()))
 
 
