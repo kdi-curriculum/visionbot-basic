@@ -14,6 +14,7 @@
 #   robot.distance(), robot.angle(), robot.reset_distance_angle()
 #   await robot.gripper('open')                     # 'open' | 'close', waits until done (step 2)
 #   robot.line_match(0, 1, 1, 0, 0), robot.line_read(3), robot.sonar_cm(), robot.color(), robot.is_color('red')
+#   await robot.follow_line(20, 'end')              # or 'cross' or cm; returns 'end' | 'cross' | 'cm' | 'lost' | 'cut'
 #
 # Every wheel follows a reference angle on its encoder (position control, no speed PID): the reference moves
 # at the wanted speed, a wheel that falls behind gets more duty until it moves. That is what keeps speed 1-2
@@ -111,6 +112,17 @@ class VisionBot:
             'grip_nudge_ms': 300,  # same command again: one short squeeze
             'grip_open_ms': 2100, 'grip_close_ms': 2400,  # timed fallback without IMU (rnd/README.md)
             'still_max_ms': 1000,  # gripper waits at most this long for the wheels to stand still
+            # follow_line() (docs/step2-sensors.md, "Dò line")
+            'line_eye_cm': 16.1,   # line board eyes in front of the wheel axle: measure on the robot (new holder 4.5)
+            'line_k': 4.0,         # steering: wheel speed difference per unit of line error, at speed 20
+            'line_loop_ms': 20,    # one read and steer every this many ms
+            'line_turn': 20,       # speed of the turn in place that looks for a lost line
+            'line_near_deg': 55,   # look this far towards the side where the line left the eyes
+            'line_far_deg': 35,    # then this far to the other side
+            'line_wide_cm': 8,     # safety: dark under 4 or more eyes longer than this is not a line
+            'line_lost_ms': 10000,  # safety: line not seen for this long
+            'line_max_cm': 1000,   # safety: distance of one follow_line('end' / 'cross')
+            'line_log': False,     # True: print every search (for tests on the robot)
         }
         self._md = None
         self._imu = None
@@ -155,6 +167,7 @@ class VisionBot:
         self.grip_log = None       # set to [] to record the vibration of every window (bench tool)
         self._grip_warned = False
         self._line = None
+        self._line_task_gen = -1   # generation whose wheel task follow_line() started
         self._sonar = None
         self._color = None
 
@@ -1107,6 +1120,258 @@ class VisionBot:
                 self._md.stop(_BOTH)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------ line following
+
+    async def follow_line(self, speed=20, until='end'):
+        # Follow the dark line with the 5 eyes (PD steering, docs/step2-sensors.md) until:
+        #   until='end'    the line ends                              -> 'end'
+        #   until='cross'  the next cross line (or T)                 -> 'cross'
+        #   until=30       30 cm driven (turns in place do not count) -> 'cm'
+        # 'end' and 'cross' drive on until the axle is at that place (the eyes are line_eye_cm ahead). 'lost':
+        # the line could not be found again or a safety limit was hit. 'cut': stop() or a new command replaced
+        # this one (Q14). Never turns around by itself.
+        cm = None
+        if until not in ('end', 'cross'):
+            try:
+                cm = abs(float(until))
+            except (TypeError, ValueError):
+                raise ValueError("VisionBot: dò line tới 'end', 'cross' hoặc một số cm")
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        run = [self._claim()]        # the generation this command owns (it takes a new one after every brake)
+        self._goal = None
+        try:
+            if cm == 0 or sp == 0:
+                res = 'cm' if cm is not None else 'lost'
+            else:
+                res = await self._line_follow(run, sp, until if cm is None else 'cm', cm)
+            if res != 'cut':
+                if run[0] == self._gen and self._moving:
+                    await self._finish(run[0], 'done')
+                if not (res == 'lost' and self.last_result.startswith('blocked')):
+                    self.last_result = res
+            return res if run[0] == self._gen else 'cut'
+        except OSError as e:
+            self.last_result = 'i2c'
+            _say('dừng vì lỗi kết nối với mạch động cơ (%s)' % e)
+            return 'lost'
+        finally:
+            if run[0] == self._gen and self._moving:   # error or cancelled task: never leave the wheels running
+                self.stop_now()
+
+    def _line_drive(self, run, left, right):
+        # continuous wheel control (_run_cont) under the generation of follow_line; call only while it owns it.
+        # _cont_gen is left alone: set_wheels() / move() from another task then takes a new generation.
+        self._cont = (_clamp(left, -100, 100) * DEG_S_PER_SPEED, _clamp(right, -100, 100) * DEG_S_PER_SPEED, False)
+        if self._line_task_gen != run[0]:
+            self._line_task_gen = run[0]
+            self._cont_gen = -1
+            self._moving = True
+            asyncio.create_task(self._guard(run[0], self._run_cont(run[0]), True))
+
+    async def _line_brake(self, run):
+        # end the wheel task and brake; False when another command took over
+        if run[0] != self._gen:
+            return False
+        run[0] = self._claim()
+        await self._finish(run[0], 'done')
+        return run[0] == self._gen
+
+    def _line_eyes(self):
+        r = self._line5().raw()
+        if r is None:
+            return None
+        t = self._line.threshold
+        return tuple(1 if x < t else 0 for x in r)
+
+    def _line_cm(self):
+        try:
+            self._read_wheels()
+        except OSError:
+            pass
+        return (self.left.pos + self.right.pos) / 2 * math.pi * WHEEL_DIAMETER_MM / 3600
+
+    async def _line_turn_to(self, run, heading):
+        # precise turn in place back to a heading (the quick search turn coasts past what it saw)
+        d = heading - self._heading
+        if abs(d) < 2:
+            return run[0] == self._gen
+        if not await self._line_brake(run):
+            return False
+        s = 1 if d > 0 else -1
+        sp = self.p['line_turn']
+        run[0] = self._claim()
+        self._goal = None
+        if self._gyro_ok:
+            r = await self._turn_gyro(run[0], s, abs(d), sp)
+            if r[0] == 'fault':
+                await self._finish(run[0], 'done')
+        else:
+            self._hold_goal()
+            await self._turn_encoder(run[0], s, abs(d), sp)
+        self._goal = None
+        return run[0] == self._gen
+
+    async def _line_search(self, run, side, t_seen):
+        # turn in place looking for the line with the middle eye: side 1 = it left to the left, -1 right, 0 unknown.
+        # True: found, the robot is back at the heading where it saw it. False: back at the starting heading.
+        p = self.p
+        a0 = self._heading
+        sp = p['line_turn']
+        first = side or 1
+        for s, deg in ((first, p['line_near_deg']), (-first, p['line_far_deg'] if side else p['line_near_deg'])):
+            if run[0] != self._gen:
+                return False
+            self._line_drive(run, -s * sp, s * sp)
+            t0 = _ms()
+            while True:
+                await asyncio.sleep_ms(p['line_loop_ms'])
+                if run[0] != self._gen or not self._moving:
+                    return False
+                if s * (a0 - self._heading) >= deg or time.ticks_diff(_ms(), t0) > 4000:
+                    break
+                if time.ticks_diff(_ms(), t_seen) > p['line_lost_ms']:
+                    return False
+                v = self._line_eyes()
+                if v and v[2] and sum(v) <= 3:
+                    heading = self._heading
+                    if not await self._line_brake(run):
+                        return False
+                    await self._line_turn_to(run, heading)
+                    return run[0] == self._gen
+            if not await self._line_brake(run):
+                return False
+        await self._line_turn_to(run, a0)
+        return False
+
+    async def _line_on(self, run, cm, speed):
+        # straight on for cm (gyro held) so the axle reaches what the eyes saw; False when cut
+        if cm < 0.5:
+            return await self._line_brake(run)
+        if not await self._line_brake(run):
+            return False
+        run[0] = self._claim()
+        self._hold_goal()
+        target = cm * 10 * 360 / (math.pi * WHEEL_DIAMETER_MM)
+        v = speed * DEG_S_PER_SPEED
+        r = await self._run_wheels(run[0], v, v, target=target, hold=True)
+        self._goal = None
+        return r != 'cut' and run[0] == self._gen
+
+    def _line_stop_why(self, why, d):
+        _say('dò line dừng: %s (%.1f cm)' % (why, d))
+        return 'lost'
+
+    async def _line_follow(self, run, sp, until, cm):
+        p = self.p
+        eye = p['line_eye_cm']
+        d0 = self._line_cm()
+        t_seen = _ms()
+        e = 0                # line error: -3 (S1 only, line to the left) .. 3 (S5 only)
+        side = 0             # sign of the last error that was not 0: where the line went
+        bent_at = 0.0        # last cm where the line was not near the middle
+        wide_at = None       # cm where 4 or more eyes became dark
+        wide_n = 0
+        wide_end = None      # cm where that wide dark patch ended
+        wide_straight = False
+        lost_at = None
+        lost_n = 0
+        search_at = None
+        searches = 0         # searches in a row without getting further
+        v = self._line_eyes()
+        if v is None:
+            return self._line_stop_why('không thấy cảm biến line', 0)
+        skip_wide = sum(v) >= 4   # started on a cross line: it is not the "next" one
+        while True:
+            if run[0] != self._gen:
+                return 'cut'
+            if self._line_task_gen == run[0] and not self._moving:
+                return 'lost'    # the wheel task stopped (blocked wheel, motor driver): already printed
+            d = self._line_cm() - d0
+            now = _ms()
+            if cm is not None and d >= cm:
+                return 'cm'
+            if cm is None and d > p['line_max_cm']:
+                return self._line_stop_why('quá %d cm' % p['line_max_cm'], d)
+            v = self._line_eyes()
+            if v is None:
+                return self._line_stop_why('mất cảm biến line', d)
+            n = sum(v)
+            if n >= 4:                       # cross line, T, or dark floor: straight on
+                if wide_at is None:
+                    wide_at = d
+                    wide_n = 0
+                    wide_straight = d - bent_at > 6
+                wide_n += 1
+                if d - wide_at > p['line_wide_cm']:
+                    return self._line_stop_why('vùng tối rộng quá %d cm' % p['line_wide_cm'], d)
+                t_seen = now
+                lost_at = None
+                lost_n = 0
+                self._line_drive(run, sp, sp)
+                await asyncio.sleep_ms(p['line_loop_ms'])
+                continue
+            if wide_at is not None:          # the wide patch just ended
+                if until == 'cross' and not skip_wide and wide_n >= 2 and d - wide_at <= 5:
+                    rest = wide_at + eye - d
+                    if cm is not None:
+                        rest = min(rest, cm - d)
+                    return 'cross' if await self._line_on(run, rest, sp) else 'cut'
+                wide_end = d
+                wide_at = None
+                skip_wide = False
+            if n:
+                t_seen = now
+                lost_at = None
+                lost_n = 0
+                e = (v[3] + 2 * v[4]) - (v[1] + 2 * v[0])
+                if e:
+                    side = -1 if e > 0 else 1
+                if abs(e) > 1 and n <= 2:   # 3 eyes: the edge of a cross line, not a bend
+                    bent_at = d
+                u = p['line_k'] * e * sp / 20
+                self._line_drive(run, sp + u, sp - u)
+                await asyncio.sleep_ms(p['line_loop_ms'])
+                continue
+            # no eye on the line
+            lost_n += 1
+            if lost_at is None:
+                lost_at = d
+            at_t = wide_end is not None and wide_straight and d - wide_end < 4   # past the bar of a T
+            if lost_n < (3 if at_t else 2):
+                await asyncio.sleep_ms(p['line_loop_ms'])
+                continue
+            end = wide_end if at_t else None
+            if end is None:
+                if not await self._line_brake(run):
+                    return 'cut'
+                searches = searches + 1 if search_at is not None and d - search_at < 2 else 0
+                search_at = d
+                if searches >= 4:
+                    return self._line_stop_why('tìm mãi không đi tiếp được', d)
+                if p['line_log']:
+                    _say('dò line: tìm vạch (%s) ở %.1f cm' % (('phải', '?', 'trái')[side + 1], d))
+                found = await self._line_search(run, side, t_seen)
+                if run[0] != self._gen:
+                    return 'cut'
+                if found:
+                    lost_at = None
+                    lost_n = 0
+                    wide_end = None
+                    t_seen = _ms()
+                    continue
+                if time.ticks_diff(_ms(), t_seen) > p['line_lost_ms']:
+                    return self._line_stop_why('mất vạch quá lâu', d)
+                # Not found. The line ran out ahead of the eyes (seen in the middle last): the end. It slid out
+                # to one side (a curve): lost, not the end (robot run 1222_101821 called that the end).
+                if abs(e) > 1:
+                    return self._line_stop_why('vạch trôi ra ngoài mắt, không tìm lại được', d)
+                end = lost_at
+            rest = end + eye - (self._line_cm() - d0)
+            if cm is not None:
+                rest = min(rest, cm - d)
+            return 'end' if await self._line_on(run, rest, sp) else 'cut'
 
     # ------------------------------------------------------------------ gripper (Q8, Q9)
 
