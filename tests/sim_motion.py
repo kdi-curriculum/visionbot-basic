@@ -81,9 +81,26 @@ class Plant:
         self.th = [0.0, 0.0]         # motor angle in driver frame (deg)
         self.w = [0.0, 0.0]          # motor speed in driver frame (deg/s)
         self.stiction = [31.0, 29.0]
+        self.kinetic = [20.0, 20.0]  # duty (%) lost to friction once the wheel turns fast
+        # Stribeck friction (stick-slip, tests/sim_smooth.py): 0 = off; otherwise the friction falls from
+        # `stiction` at rest to `kinetic` over this many deg/s, so a slow wheel needs more duty than a fast one
+        self.stribeck_dps = 0.0
+        # speed of a wheel turning backward / forward at the same duty (robot 21/12: in a turn in place the wheel
+        # turning backward went 245-380 deg while the one turning forward went 500-530 deg)
+        self.reverse_gain = 1.0
+        # robot 21/12 (tests/sim_smooth.py plant 'robot'): 0 = each wheel alone with 0.06 s
+        self.tau_lin = 0.0
+        self.tau_yaw = 0.0
+        self.tau_one = 0.0           # one wheel driven while the other stands (0: 0.06 s)
+        self.rise_s = 0.0            # s: duty reaches full effect this long after switching on (0: at once)
+        self.on_s = [0.0, 0.0]
+        self.curve_a = None          # (left, right) deg/s per sqrt(% above kinetic); None: linear model
+        self.delay_s = 0.0           # duty reaches the motor this late (driver MCU, I2C)
+        self.pending = []
         self.full = [1650.0, 1500.0]  # deg/s at 100% (left wheel ~10% faster, as measured 29/11)
         self.battery = 1.0
         self.blocked = [False, False]
+        self.yaw_drift = (0.0, 0.0)  # deg of body yaw per cm, moving forward / backward (robot 21/12: about -0.4 / -1)
         self.heading = 0.0           # true robot heading, clockwise deg
         self.rot = 0.0               # true robot rate, clockwise deg/s
         self.x = 0.0                 # cm, along the initial heading
@@ -140,31 +157,75 @@ class Plant:
             self.grip_stall_ms = 0.0
 
     def _integrate(self, dt):
+        while self.pending and self.pending[0][0] <= self.t:   # duty sent delay_s ago reaches the motor now
+            _, i, speed = self.pending.pop(0)
+            self.u[i] = speed
+        acc = [0.0, 0.0]
+        free = [False, False]
         for i in range(2):
             u = self.u[i]
+            if self.rise_s:
+                # motor current builds up over rise_s after the duty goes from 0 to on (winding inductance)
+                if u == 0:
+                    self.on_s[i] = 0.0
+                else:
+                    self.on_s[i] += dt
+                    u *= min(1.0, self.on_s[i] / self.rise_s)
             w = self.w[i]
             if self.blocked[i]:
                 self.w[i] = 0.0
                 continue
             if self.brake[i]:
-                w += (0 - w) * min(1, dt / 0.01)
+                acc[i] = (0 - w) / 0.01
             elif abs(u) < self.stiction[i] and abs(w) < 5:
-                w = 0.0
+                self.w[i] = 0.0
+                continue
             elif u == 0:
-                w += (0 - w) * min(1, dt / 0.03)  # 13/10: wheel coasts ~30 deg after power off
+                acc[i] = (0 - w) / 0.03  # 13/10: wheel coasts ~30 deg after power off
             else:
-                target = math.copysign(max(0.0, abs(u) - 20) / 80 * self.full[i] * self.battery, u)
-                w += (target - w) * min(1, dt / 0.06)
-            self.w[i] = w
-            self.th[i] += w * dt
+                kin = self.kinetic[i]
+                if self.stribeck_dps > 0:
+                    kin += (self.stiction[i] - kin) * math.exp(-abs(w) / self.stribeck_dps)
+                if self.curve_a:
+                    # robot 21/12: speed grows with the square root of the duty above the kinetic friction
+                    # (29/11: 35% -> 690 deg/s, 40% -> 828; 21/12 trace: 30% -> about 250, 33% -> about 600)
+                    target = math.copysign(self.curve_a[i] * math.sqrt(max(0.0, abs(u) - kin)) * self.battery, u)
+                else:
+                    target = math.copysign(max(0.0, abs(u) - kin) / 80 * self.full[i] * self.battery, u)
+                if u * self.sign[i] < 0:
+                    target *= self.reverse_gain   # wheel turning backward (robot frame)
+                acc[i] = (target - w) / 0.06
+                free[i] = True
+        if self.tau_lin and free[0] and free[1]:
+            # both wheels driven: the body couples them. Moving together (robot mass) responds with tau_lin,
+            # turning against each other (yaw inertia) with tau_yaw, instead of 0.06 s for each wheel alone.
+            a_l = acc[0] * self.sign[0]
+            a_r = acc[1] * self.sign[1]
+            c = (a_l + a_r) / 2 * 0.06 / self.tau_lin
+            d = (a_l - a_r) / 2 * 0.06 / self.tau_yaw
+            acc = [(c + d) * self.sign[0], (c - d) * self.sign[1]]
+        elif self.tau_one and free[0] != free[1]:
+            # one wheel driven, the other one stands: the driven wheel turns the body around the standing one
+            i = 0 if free[0] else 1
+            acc[i] *= 0.06 / self.tau_one
+        for i in range(2):
+            if acc[i]:
+                w = self.w[i]
+                nw = w + acc[i] * dt
+                if (self.brake[i] or self.u[i] == 0) and nw * w < 0:
+                    nw = 0.0
+                self.w[i] = nw
+            self.th[i] += self.w[i] * dt
         vl = self.w[0] * self.sign[0]
         vr = self.w[1] * self.sign[1]
         spin = abs(vl - vr) / (abs(vl) + abs(vr) + 1e-6)
         ratio = 1.794 + (self.turn_ratio - 1.794) * spin
+        fwd = (vl + vr) / 2 * math.pi * 6.5 / 360  # cm/s
         rot_target = (vl - vr) / 2 / ratio
+        # body yaw the wheels do not see (slip, caster drag), deg per cm travelled forward / backward
+        rot_target += self.yaw_drift[0 if fwd >= 0 else 1] * abs(fwd)
         self.rot += (rot_target - self.rot) * min(1, dt / 0.08)
         self.heading += self.rot * dt
-        fwd = (vl + vr) / 2 * math.pi * 6.5 / 360  # cm/s
         h = math.radians(self.heading)
         self.x += fwd * math.cos(h) * dt
         self.y += fwd * math.sin(h) * dt
@@ -191,10 +252,27 @@ class FakeDriver:
             raise OSError(5)
         speed = max(-100, min(100, int(speed)))
         for i in _idx(mask):
-            PLANT.u[i] = speed
             PLANT.brake[i] = False
+            if PLANT.delay_s:
+                PLANT.pending.append((PLANT.t + int(PLANT.delay_s * 1e6), i, speed))
+            else:
+                PLANT.u[i] = speed
         if mask & 8:
             PLANT.grip_u = speed
+
+    def set_motors_fine(self, mask, duty):
+        # like the driver register: duty x 10, M1/M2/E1/E2 only
+        i2c_cost()
+        PLANT.step()
+        if PLANT.i2c_fail:
+            raise OSError(5)
+        duty = round(max(-100.0, min(100.0, duty)) * 10) / 10
+        for i in _idx(mask):
+            PLANT.brake[i] = False
+            if PLANT.delay_s:
+                PLANT.pending.append((PLANT.t + int(PLANT.delay_s * 1e6), i, duty))
+            else:
+                PLANT.u[i] = duty
 
     def stop(self, mask=63):
         self.set_motors(mask, 0)
@@ -211,6 +289,7 @@ class FakeDriver:
     def brake(self, mask=63):
         i2c_cost()
         PLANT.step()
+        PLANT.pending = [x for x in PLANT.pending if x[1] not in _idx(mask)]
         for i in _idx(mask):
             PLANT.u[i] = 0
             PLANT.brake[i] = True
@@ -470,6 +549,55 @@ async def t_low_speed(out):
     return '; '.join(worst)
 
 
+async def t_smooth_low_speed(out):
+    # stick-slip plant (Stribeck friction, tests/sim_smooth.py has the full table): at speed 1 and 2 the wheels
+    # move in regular steps without long stands, at speed 50 the heading does not wobble (before 22/12, with the
+    # relay boost: stands of 700-950 ms at speed 1, heading wobble 4.9-7.4 deg peak to peak at speed 50)
+    res = []
+    for low in (False, True):
+        for sp, sec in ((1, 4), (2, 4), (50, 1.5)):
+            r = new_robot()
+            PLANT.stribeck_dps = 40.0
+            if low:
+                PLANT.battery = 0.75
+                PLANT.stiction = [36.0, 34.0]
+            await r.setup()
+            rows = []
+            t0 = time.ticks_ms()
+            orig = r._drive
+
+            def drive(l, rr, orig=orig, rows=rows, t0=t0, r=r):
+                orig(l, rr)
+                rows.append((time.ticks_ms() - t0, r.left.pos, r.right.pos, PLANT.heading))
+
+            r._drive = drive
+            r.log = []
+            ok = await r.move_time('forward', sec, sp)
+            assert ok, r.last_result
+            steady = [row for row in rows if row[0] >= 600]
+            name = '%s tốc độ %d' % ('pin yếu' if low else 'pin đầy', sp)
+            if sp <= 2:
+                wl = wheel_still_max_ms(steady, 1)
+                wr = wheel_still_max_ms(steady, 2)
+                bench = max(wheel_still_max_ms(r.log, 1), wheel_still_max_ms(r.log, 2))
+                assert wl < 400 and wr < 400 and bench < 500, (name, wl, wr, bench)
+                res.append('%s: đứng tối đa %d/%d ms (bench %d)' % (name, wl, wr, bench))
+            else:
+                n = len(steady)
+                mt = sum(row[0] for row in steady) / n
+                mh = sum(row[3] for row in steady) / n
+                k = sum((row[0] - mt) * (row[3] - mh) for row in steady) / sum((row[0] - mt) ** 2 for row in steady)
+                rest = [row[3] - mh - k * (row[0] - mt) for row in steady]
+                wob = max(rest) - min(rest)
+                assert wob < 1.5, (name, wob)
+                res.append('%s: hướng lắc %.2f độ' % (name, wob))
+            for task in asyncio.all_tasks():
+                if task is not asyncio.current_task():
+                    task.cancel()
+            await asyncio.sleep(0.01)
+    return '; '.join(res)
+
+
 async def t_blocked_wheel(out):
     r = new_robot()
     await r.setup()
@@ -482,10 +610,11 @@ async def t_blocked_wheel(out):
     assert 2000 <= el < 3500, el
     assert PLANT.u == [0, 0]
     PLANT.blocked[0] = False
-    PLANT.blocked[1] = True  # one wheel blocked in a turn: the robot pivots on it and still turns
+    PLANT.blocked[1] = True  # one wheel blocked in a turn: since 22/12 the wheels are synced, so the turn stops
     h0 = PLANT.heading
     ok = await r.turn_angle('right', 90, 50)
-    assert (ok and abs(PLANT.heading - h0 - 90) < 2) or r.last_result == 'inexact', (r.last_result, PLANT.heading - h0)
+    assert (ok and abs(PLANT.heading - h0 - 90) < 2) or r.last_result in ('inexact', 'blocked_right'), (
+        r.last_result, PLANT.heading - h0)
     PLANT.blocked[0] = True
     ok = await r.turn_angle('right', 90, 50)
     assert not ok and r.last_result.startswith('blocked'), r.last_result
@@ -504,7 +633,10 @@ async def t_gyro_fault(out):
         ok = await r.turn_angle('right', 90, 50)
         turned = PLANT.heading - h0
         assert ok, (kind, r.last_result)
-        assert not r._gyro_ok and 'cảm biến góc hỏng' in out.text(), kind
+        want = {'frozen': 'cảm biến góc hỏng (số đọc không cập nhật)', 'jumpy': 'cảm biến góc hỏng (số đọc nhảy',
+                'weak': 'cảm biến góc lệch xa góc tính từ encoder'}[kind]
+        assert not r._gyro_ok and want in out.text(), (kind, out.text()[-300:])
+        assert r._gyro_soft == (kind == 'weak'), kind  # weak: soft fault, the next command tries the gyro again
         assert abs(turned - 90) < 10, (kind, turned)
         h1 = PLANT.heading
         ok = await r.turn_angle('left', 90, 50)
@@ -525,6 +657,63 @@ async def t_gyro_fault(out):
 
 def _raise_oserror():
     raise OSError(19)
+
+
+async def t_slip_is_not_gyro_fault(out):
+    # 21/12 on the robot: backing into an object and a turn with the gripper rubbing a box switched the gyro off
+    # until setup(). Wheel slip is not a gyro fault: straight runs trust the gyro, a turn that disagrees with the
+    # encoders finishes on the encoders and the next command uses the gyro again.
+    r = new_robot()
+    await r.setup()
+    PLANT.yaw_drift = (0.0, -3.0)      # the body turns 3 deg per cm backing up, the wheels do not see it
+    ok = await r.move_distance('backward', 20, 30)
+    assert r._gyro_ok and 'cảm biến góc' not in out.text(), out.text()
+    PLANT.yaw_drift = (0.0, 0.0)
+    PLANT.turn_ratio = 12.0            # wheels spin, the body hardly turns (collision)
+    ok = await r.turn_angle('right', 90, 50)
+    assert not r._gyro_ok and r._gyro_soft and 'lệch xa' in out.text(), (r._gyro_ok, out.text())
+    PLANT.turn_ratio = 2.4
+    h0 = PLANT.heading
+    ok = await r.turn_angle('left', 90, 50)
+    assert ok and r._gyro_ok and abs(PLANT.heading - h0 + 90) < 2.0, (ok, r._gyro_ok, PLANT.heading - h0)
+    return 'lùi trượt 3 độ/cm: gyro vẫn dùng; quay bị kẹt: lệnh sau quay %.1f độ bằng gyro' % (PLANT.heading - h0)
+
+
+async def t_heading_hold_drift(out):
+    # 21/12 robot: backing up, the body turned about 1 deg per cm the wheels did not see (forward about 0.4).
+    # Before 22/12 (integral limit 5, kh_i 2, kh_max 30) back 20 cm at speed 10 ended 9.5 deg off on this model.
+    res = []
+    for d, cm, sp, lim in (('backward', 20, 10, 4.0), ('forward', 20, 10, 4.0)):
+        r = new_robot()
+        PLANT.yaw_drift = (-0.4, -1.0)
+        await r.setup()
+        ok = await r.move_distance(d, cm, sp)
+        assert ok and abs(PLANT.heading) < lim, (d, cm, sp, PLANT.heading)
+        res.append('%s %d tốc độ %d: %.1f độ' % (d, cm, sp, PLANT.heading))
+        for task in asyncio.all_tasks():
+            if task is not asyncio.current_task():
+                task.cancel()
+        await asyncio.sleep(0.01)
+    return '; '.join(res)
+
+
+async def t_turn_axle_stays(out):
+    # 21/12 robot: in a turn in place the wheel turning backward went half as far as the other, the axle moved
+    # 4-8 cm per 180 deg. Since 22/12 both wheels share one progress (turn_sync). Model: backward half speed.
+    res = []
+    for d, deg in (('right', 180), ('left', 180), ('right', 360)):
+        r = new_robot()
+        PLANT.reverse_gain = 0.5
+        await r.setup()
+        ok = await r.turn_angle(d, deg, 50)
+        moved = math.hypot(PLANT.x, PLANT.y)
+        assert ok and moved < 1.0, (d, deg, PLANT.x, PLANT.y)
+        res.append('%s %d: trục lệch %.1f cm' % (d, deg, moved))
+        for task in asyncio.all_tasks():
+            if task is not asyncio.current_task():
+                task.cancel()
+        await asyncio.sleep(0.01)
+    return '; '.join(res)
 
 
 async def t_clamp_and_abs(out):
@@ -660,21 +849,26 @@ async def t_i2c_write_error(out):
     r = new_robot()
     await r.setup()
     orig = FakeDriver.set_motors
+    orig_fine = FakeDriver.set_motors_fine
     calls = [0]
 
-    def flaky(self, mask, speed):
-        calls[0] += 1
-        if calls[0] == 30:
-            raise OSError(19)
-        return orig(self, mask, speed)
+    def wrap(f):
+        def flaky(self, mask, speed):
+            calls[0] += 1
+            if calls[0] == 30:
+                raise OSError(19)
+            return f(self, mask, speed)
+        return flaky
 
-    FakeDriver.set_motors = flaky
+    FakeDriver.set_motors = wrap(orig)
+    FakeDriver.set_motors_fine = wrap(orig_fine)
     try:
         ok = await r.move_distance('forward', 30, 50)
         calls[0] = 0
         ok2 = await r.turn_angle('right', 90, 50)
     finally:
         FakeDriver.set_motors = orig
+        FakeDriver.set_motors_fine = orig_fine
     assert ok is False and ok2 is False and r.last_result == 'i2c', (ok, ok2, r.last_result)
     assert 'lỗi kết nối' in out.text()
     assert await r.move_distance('forward', 10, 50)
@@ -696,7 +890,8 @@ async def t_restart_without_reset(out):
 
 TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
-         t_wheels_and_stop, t_low_speed, t_blocked_wheel, t_gyro_fault, t_clamp_and_abs, t_readings,
+         t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_slip_is_not_gyro_fault,
+         t_heading_hold_drift, t_turn_axle_stays, t_clamp_and_abs, t_readings,
          t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
 
 
