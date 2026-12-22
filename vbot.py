@@ -1505,6 +1505,7 @@ class VisionBot:
         wide_n = 0
         wide_end = None      # cm where it ended
         wide_straight = False
+        goes_on = False      # a line showed near the middle after that patch: not the bar of a T
         lost_at = None
         lost_n = 0
         other_at = None      # cm where only a line that is not ours came under the eyes
@@ -1549,6 +1550,7 @@ class VisionBot:
                 if wide_at is None:
                     wide_at = d
                     wide_n = 0
+                    goes_on = False
                     wide_straight = d - bent_at > 6
                     self._line_note('WIDE', d, v)
                 wide_n += 1
@@ -1571,6 +1573,10 @@ class VisionBot:
                 wide_end = d
                 wide_at = None
                 skip_wide = False
+            if wide_end is not None and d - wide_end > 1:
+                for blob in blobs:
+                    if abs(blob[0]) <= 1 and sum(blob[1]) <= 2:
+                        goes_on = True
             # which group of eyes is our line: the one next to where it was. With the eyes far ahead, a line that
             # shows up on the other side without passing the eyes in between is another one (the branch of a
             # cross line).
@@ -1652,7 +1658,7 @@ class VisionBot:
                 # a wide bar, then no line where the bend goes: a T, the end. Looking to the other side as well
                 # only finds something else (robot run 1222_150803: the edge of the mat). A branch under 3 eyes
                 # is not enough (robot run 1222_153905 called the end before the first cross line).
-                t_end = far and mark_bend and wide_end is not None and d - wide_end < 6
+                t_end = far and mark_bend and not goes_on and wide_end is not None and d - wide_end < 6
                 self._line_note('LOST pos %.1f' % (pos or 0), d, v)
                 ref = turned[0][1] if turned else self._heading
                 found = await self._line_search(run, side, slid, d, ref, not t_end)

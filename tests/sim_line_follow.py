@@ -113,6 +113,14 @@ async def t_two_marks_are_not_a_cross():
     return 'không báo cuối đường'
 
 
+async def t_line_goes_on_after_cross():
+    # 15:47, just out of the left curve: cross line, then our line under S2 although the path bent right
+    tape = [(0, '00100'), (1.0, '00010'), (16.0, '01111'), (17.0, '10110'), (18.0, '01000'), (20.0, '00000')]
+    r, res, text, t = await replay(tape, seconds=8.0)
+    assert ' SWEEP L ' in text, 'did not look to the left, where the line was last\n%s' % text
+    return 'tìm cả bên trái'
+
+
 async def t_stuck_against_box():
     r, res, text, t = await replay([(0, '00011')], seconds=8.0, plant=Pushing)
     assert res == 'lost' and t < 4, (res, t)
