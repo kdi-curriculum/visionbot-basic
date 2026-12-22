@@ -1668,6 +1668,14 @@ class VisionBot:
                 # only finds something else (robot run 1222_150803: the edge of the mat). A branch under 3 eyes
                 # is not enough (robot run 1222_153905 called the end before the first cross line).
                 t_end = far and mark_bend and not goes_on and wide_end is not None and d - wide_end < 6
+                if blobs:
+                    # a line is still under the eyes, only not taken for ours (away from the bend past a bar):
+                    # the line goes on, not a T (at a T nothing is under the eyes by now, robot run 1222_165624).
+                    # Look there first: the body cut the bend and the eyes came out on its inside, so our line
+                    # is on the side away from the bend (robot runs 1222_155138, 1222_165351 called the end).
+                    t_end = False
+                    side = 1 if min(blobs, key=lambda b: abs(b[0]))[0] < 0 else -1
+                    slid = True
                 self._line_note('LOST pos %.1f' % (pos or 0), d, v)
                 ref = turned[0][1] if turned else self._heading
                 found = await self._line_search(run, side, slid, d, ref, not t_end)

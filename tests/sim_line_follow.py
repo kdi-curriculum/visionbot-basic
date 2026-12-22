@@ -121,6 +121,18 @@ async def t_line_goes_on_after_cross():
     return 'tìm cả bên trái'
 
 
+async def t_line_still_seen_is_not_the_end():
+    # 16:53 (1222_165351_fl15_c1, also 1222_155138_fl12_c1): end of the right curve, the eyes cross the first bar
+    # with the body still angled, then our line stays under the right eyes (away from the bend, taken for the
+    # branch of the bar) until it slides out. Called the end at 51 cm after sweeping left only: the line was on
+    # the right. At a real T nothing is under the eyes any more when the line is lost (1222_165624_fl17_c1).
+    tape = [(0, '11000'), (3.0, '01000'), (6.0, '11110'), (6.6, '00011'), (9.6, '00001'), (10.6, '00011')]
+    r, res, text, t = await replay(tape, seconds=6.0)
+    assert ' SWEEP R ' in text, 'did not look to the right, where the line still was\n%s' % text
+    assert first_sweep(text) == 'R', 'looked %s first, the line is on the right\n%s' % (first_sweep(text), text)
+    return 'quét phải trước, nơi vạch còn thấy'
+
+
 async def t_stuck_against_box():
     r, res, text, t = await replay([(0, '00011')], seconds=8.0, plant=Pushing)
     assert res == 'lost' and t < 4, (res, t)
