@@ -844,6 +844,37 @@ async def t_repeated_continuous(out):
     return '; '.join(res)
 
 
+async def t_wheels_ahead_no_deadlock(out):
+    # Robot 22/12 (wheel_lag_test, results video 1222_155815_wt3): with fast set_wheels changes the robot body drags
+    # a slow wheel along, so it ends 95/74 deg AHEAD of its reference. The reference then never moved (the step
+    # was refused while |ref - pos| >= lag_max, even though the step made the gap smaller): duty 0 on both wheels
+    # for 1.4 s, six commands ignored. Here the drag is put in by hand (encoders jump ahead).
+    r = new_robot()
+    await r.setup()
+    await r.set_wheels(20, 20)
+    await asyncio.sleep_ms(300)
+    await r.set_wheels(20, 2)
+    await asyncio.sleep_ms(100)
+    PLANT.th[0] += 100 * PLANT.sign[0]   # left wheel 100 deg ahead
+    PLANT.th[1] += 80 * PLANT.sign[1]    # right wheel 80 deg ahead
+    await asyncio.sleep_ms(50)
+    L, R = r.left, r.right
+    res = []
+    for l, rr in ((8, 20), (20, 8), (2, 20), (20, 2), (0, 22), (22, 0)):
+        await r.set_wheels(l, rr)
+        p0 = (L.pos, R.pos)
+        await asyncio.sleep_ms(300)
+        dl, dr = L.pos - p0[0], R.pos - p0[1]
+        res.append('%d/%d: %d/%d' % (l, rr, dl, dr))
+        fast = (dl, l) if l > rr else (dr, rr)
+        # the fast wheel must turn forward (speed 20 = 240 deg/s: > 30 deg in 0.3 s), no wheel goes backward
+        assert fast[0] > 30, ('fast wheel did not move', res)
+        assert dl > -10 and dr > -10, ('wheel went backward', res)
+    assert abs(L.ref - L.pos) < 40 and abs(R.ref - R.pos) < 40, (L.ref - L.pos, R.ref - R.pos)
+    await r.stop()
+    return 'sau khi bánh vượt trước 100/80 độ: ' + ', '.join(res)
+
+
 async def t_i2c_write_error(out):
     # one failed I2C write must end the command (False), never raise into the student's program
     r = new_robot()
@@ -892,7 +923,7 @@ TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_for
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
          t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_slip_is_not_gyro_fault,
          t_heading_hold_drift, t_turn_axle_stays, t_clamp_and_abs, t_readings,
-         t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
+         t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_wheels_ahead_no_deadlock, t_i2c_write_error, t_restart_without_reset]
 
 
 async def run_all(names):
