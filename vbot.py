@@ -1409,16 +1409,16 @@ class VisionBot:
             if s * (a0 - self._heading) >= deg or time.ticks_diff(_ms(), t0) > ms:
                 return False
 
-    async def _line_search(self, run, side, slid, d):
+    async def _line_search(self, run, side, slid, d, both=True):
         # turn in place looking for the lost line: side 1 = it was last on the left, -1 right, 0 unknown;
-        # slid: it left under an outer eye. True: the line is under the middle eye again. False: back at the
-        # starting heading.
+        # slid: it left under an outer eye; both: look to the other side too. True: the line is under the middle
+        # eye again. False: back at the starting heading.
         p = self.p
         a0 = self._heading
         sp = p['line_turn']
         first = side or 1
         deg = p['line_near_deg'] if slid else p['line_far_deg']
-        for s in (first, -first):
+        for s in ((first, -first) if both else (first,)):
             self._line_note('SWEEP %s %d' % ('L' if s > 0 else 'R', deg), d)
             seen = await self._line_sweep(run, s, sp, a0, deg, 6000)
             if seen is None:
@@ -1490,9 +1490,11 @@ class VisionBot:
         pos = None           # where the line is under the eyes (-2 S1 .. 2 S5): followed from read to read
         side = 0             # side it was last on: 1 left, -1 right (for the turn in place)
         out = False          # the line is under an outer eye
-        recent = []          # (cm, pos) of the last 8 cm: which way the path bends
+        turned = []          # (cm, heading) every cm of the last 12 cm: which way the path bends
         mark_at = None       # cm where something wider than the line was last seen (cross line, T)
         mark_bend = 0        # the bend before it: 1 the line was on the right, -1 left
+        branch_at = None     # cm where a branch away from the bend was last seen (cross line, T)
+        found_at = -9        # cm where a search last found the line
         bent_at = 0.0        # last cm where the line was not near the middle
         wide_at = None       # cm where a solid patch under 4 or more eyes began
         wide_n = 0
@@ -1524,11 +1526,16 @@ class VisionBot:
             if v is None:
                 return self._line_stop_why('mất cảm biến line', d)
             n = sum(v)
+            if not turned or abs(d - turned[-1][0]) >= 1:
+                turned.append((d, self._heading))
+                while d - turned[0][0] > 12:
+                    turned.pop(0)
             blobs = self._line_blobs(v)
             if n >= 3 and pos is not None and (mark_at is None or d - mark_at > 1):
-                recent = [r for r in recent if d - r[0] < 8]
-                lean = sum(r[1] for r in recent) / len(recent) if recent else 0
-                mark_bend = 1 if lean >= 0.5 else (-1 if lean <= -0.5 else 0)
+                # the gyro says it, not the eyes: a branch of the cross line under the outer eyes looks like a
+                # bend to the other side (robot runs 1222_142442, 1222_142652, 1222_150250)
+                lean = self._heading - turned[0][1] if turned else 0
+                mark_bend = 1 if lean >= 20 else (-1 if lean <= -20 else 0)
             if n >= 3:
                 mark_at = d
             if n >= 4 and (len(blobs) == 1 or until == 'cross'):   # cross line, T, dark floor: straight on
@@ -1537,6 +1544,7 @@ class VisionBot:
                     wide_n = 0
                     wide_straight = d - bent_at > 6
                     self._line_note('WIDE', d, v)
+                branch_at = d
                 wide_n += 1
                 if d - wide_at > p['line_wide_cm']:
                     return self._line_stop_why('vùng tối rộng quá %d cm' % p['line_wide_cm'], d)
@@ -1566,8 +1574,10 @@ class VisionBot:
                 best = min(blobs, key=lambda b: abs(b[0] - near))
                 if pos is None or not far or abs(best[0] - pos) <= 2:
                     line = best
-                if line and far and mark_at is not None and d - mark_at < 5 and line[0] * mark_bend <= -1:
+                if (line and far and mark_at is not None and d - mark_at < 5 and line[0] * mark_bend <= -1
+                        and d - found_at > 1.5):
                     line = None     # just past a cross line, on the side away from the bend
+                    branch_at = d
             if line:
                 pos = line[0]
                 b = line[1]
@@ -1582,10 +1592,6 @@ class VisionBot:
                     wide_end = None   # the line goes on after that patch: it was a cross line, not the bar of a T
                 if off >= 1 and n <= 2:   # 3 eyes: the edge of a cross line, not a bend
                     bent_at = d
-                if n <= 2:
-                    recent.append((d, pos))
-                    if len(recent) > 40:
-                        recent = [r for r in recent[-40:] if d - r[0] < 8]
                 if (off >= 1) != out:
                     out = not out
                     self._line_note('OUT' if out else 'IN', d, v)
@@ -1614,6 +1620,8 @@ class VisionBot:
                 if other_at is None:
                     other_at = d
                     self._line_note('OTHER', d, v)
+                    if self._line_task_gen != run[0]:   # right after a search: the wheels stand still
+                        self._line_drive(run, sp, sp)
                 if d - other_at < 2:
                     await asyncio.sleep_ms(p['line_loop_ms'])
                     continue
@@ -1633,8 +1641,14 @@ class VisionBot:
                 if searches >= 4:
                     return self._line_stop_why('tìm mãi không đi tiếp được', d)
                 slid = pos is not None and abs(pos) >= 1
+                if far and mark_bend and mark_at is not None and d - mark_at < 6:
+                    side = -mark_bend   # lost at a cross line in a bend: ours goes on where the bend goes
+                    slid = True
+                # a branch away from the bend and no line where the bend goes: a T, the end. Looking to the other
+                # side as well only finds something else (robot run 1222_150803: the edge of the mat).
+                t_end = far and mark_bend and branch_at is not None and d - branch_at < 6
                 self._line_note('LOST pos %.1f' % (pos or 0), d, v)
-                found = await self._line_search(run, side, slid, d)
+                found = await self._line_search(run, side, slid, d, not t_end)
                 if run[0] != self._gen:
                     return 'cut'
                 if found:
@@ -1646,7 +1660,8 @@ class VisionBot:
                     other_at = None
                     wide_end = None
                     mark_at = None
-                    recent = []
+                    branch_at = None
+                    found_at = d
                     out = False
                     t_seen = _ms()
                     continue
@@ -1655,9 +1670,9 @@ class VisionBot:
                 # Not found. Line last under an outermost eye: it ran off to that side, lost and not the end
                 # (robot run 1222_101821 called that the end). Otherwise it ran out ahead of the eyes, or both
                 # sides have been swept wide: the end.
-                if pos is not None and abs(pos) >= 2:
+                if not t_end and pos is not None and abs(pos) >= 2:
                     return self._line_stop_why('vạch trôi ra ngoài mắt, không tìm lại được', d)
-                end = lost_at
+                end = mark_at if t_end and mark_at is not None else lost_at
             rest = end + eye - (self._line_cm() - d0)
             if cm is not None:
                 rest = min(rest, cm - d)
