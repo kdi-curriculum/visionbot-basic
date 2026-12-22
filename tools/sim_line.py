@@ -34,6 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import sim_motion as S  # noqa: E402
 import fake_machine as F  # noqa: E402
+import sim_smooth  # noqa: E402
 
 # ---------------------------------------------------------------- track (cm)
 
@@ -168,6 +169,7 @@ def nearest(x, y, lo=0, hi=None):
 
 ROT_TAU = [0.08]   # s, yaw lag of the body (sim_motion.Plant)
 ARC_SLIP = [0.5]   # 0: only wheels running against each other scrub, 1: any speed difference (sim_motion.Plant)
+PLANT_NAME = ['robot']  # wheel motor model: 'robot' (sim_smooth.robot_plant) or 'base' (sim_motion.Plant)
 BRAKE_TAU = [0.01]  # s, how fast a braked wheel stops. The robot coasts further: 1222_101821 shows about 9 deg
 #                     after a search turn at speed 20, which is about 0.08 (--brake-tau)
 
@@ -193,20 +195,17 @@ class LinePlant(S.Plant):
         return self.th0 - self.heading   # Plant heading is clockwise
 
     def _integrate(self, dt):
+        # wheels: the motor model of sim_motion.Plant (--plant robot: fitted to the robot trace of 21/12);
+        # the body pose is computed here
+        body = (self.heading, self.rot, self.x, self.y)
+        before = list(self.w)
+        super()._integrate(dt)
+        self.heading, self.rot, self.x, self.y = body
         for i in range(2):
-            u = self.u[i]
-            w = self.w[i]
             if self.brake[i]:
-                w += (0 - w) * min(1, dt / BRAKE_TAU[0])
-            elif abs(u) < self.stiction[i] and abs(w) < 5:
-                w = 0.0
-            elif u == 0:
-                w += (0 - w) * min(1, dt / 0.03)
-            else:
-                target = math.copysign(max(0.0, abs(u) - 20) / 80 * self.full[i] * self.battery, u)
-                w += (target - w) * min(1, dt / 0.06)
-            self.w[i] = w
-            self.th[i] += w * dt
+                w = before[i] * max(0.0, 1 - dt / BRAKE_TAU[0])
+                self.th[i] += (w - self.w[i]) * dt
+                self.w[i] = w
         t = S.VT[0]
         if self.slip_rate and t >= self.slip_until and self.rng.random() < self.slip_rate * dt:
             self.slip_until = t + 0.15
@@ -420,6 +419,9 @@ class Sim:
         S.vbot.robot = robot
         x, y, h = self.start_pose
         S.PLANT = LinePlant(x, y, h, self.rng, self.nz)
+        S.I2C_COST_S = 0.0004
+        if PLANT_NAME[0] == 'robot':
+            sim_smooth.robot_plant(S.PLANT)
         F.WORLD = LineWorld(self)
         grid()
         self.out = io.StringIO()
@@ -615,11 +617,13 @@ def main():
     ap.add_argument('--loop-ms', type=float, help='program loop period on the robot (default 19.6 ms; heavy programs are slower)')
     ap.add_argument('--rot-tau', type=float, default=ROT_TAU[0])
     ap.add_argument('--arc-slip', type=float, default=ARC_SLIP[0])
+    ap.add_argument('--plant', choices=['robot', 'base'], default=PLANT_NAME[0], help='wheel motor model')
     ap.add_argument('--brake-tau', type=float, default=BRAKE_TAU[0], help='s, braked wheel time constant')
     a = ap.parse_args()
     ARC_SLIP[0] = a.arc_slip
     ROT_TAU[0] = a.rot_tau
     BRAKE_TAU[0] = a.brake_tau
+    PLANT_NAME[0] = a.plant
     sets = dict(s.split('=', 1) for s in a.set)
     starts = ('ccw', 'cw') if a.start == 'both' else (a.start,)
     if a.trace or a.log:
