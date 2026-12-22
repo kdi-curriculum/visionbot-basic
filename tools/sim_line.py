@@ -4,7 +4,7 @@ Runs a real app program (the same .py file that goes to the robot through app.oh
 virtual clock and wheel physics of tests/sim_motion.py, plus:
   - the sa ban of 21/12 (results/handoff/linefollow/NHAT-KY-CHAY.md, fitted on anh3.jpg projected to the floor
     with demo/chay-that/localize.py): two straights, two half circles R 15 cm, 2 cross bars, the T at the end,
-    the gap, the blue tape on the right mat edge, the black tape on the top edge, dark floor around the mat;
+    the gap, the black tapes on the right and top mat edges, light floor around the mat;
   - a 5-eye line board (Line5: S1 left .. S5 right, 0.87 cm apart, spot radius 0.35 cm, threshold 3000)
     whose row sits EYE cm in front of the wheel axle;
   - turning in place with slip (set_wheels 25 = ~93 deg/s), the turning point 3.4 cm in front of the axle,
@@ -46,7 +46,8 @@ X_T = 14.9                       # the T bar (end of the lower left straight)
 HALF = 0.9                       # line 1.8 cm wide
 BARS = (32.25, 7.84)             # cross bars on the top straight
 BAR_HALF_LEN = 5.8
-MAT = (-25.5, 64.0, 6.3, 58.9)   # dark outside: x < -25.5, x > 64 (blue tape, then floor), y < 6.3, y > 58.9
+MAT = (-25.5, 64.0, 6.3, 58.9)   # the mat; the tiles around it are light (photo of the empty floor, 22/12)
+RIGHT_TAPE = (64.0, 68.0)        # black tape along the right mat edge
 TOP_TAPE = (9.8, 61.0, 56.75)    # black tape on the top mat edge: x range, lower edge y
 
 MAIN, BAR, TBAR, EDGE = 1, 2, 3, 4
@@ -67,8 +68,10 @@ def _seg_d(px, py, ax, ay, bx, by):
 
 def label_at(x, y):
     # what is under the point (x, y): 0 white, MAIN, BAR, TBAR, EDGE
-    if x < MAT[0] or x > MAT[1] or y < MAT[2] or y > MAT[3]:
+    if RIGHT_TAPE[0] <= x <= RIGHT_TAPE[1] and MAT[2] <= y <= MAT[3]:
         return EDGE
+    if x < MAT[0] or x > MAT[1] or y < MAT[2] or y > MAT[3]:
+        return 0
     if TOP_TAPE[0] <= x <= TOP_TAPE[1] and y >= TOP_TAPE[2]:
         return EDGE
     if abs(x - X_T) <= 1.0 and abs(y - Y_LO) <= BAR_HALF_LEN:
@@ -139,7 +142,7 @@ def lab(x, y):
     i = int((x - GX0) * 10)
     j = int((y - GY0) * 10)
     if i < 0 or j < 0 or i >= GW or j >= GH:
-        return EDGE
+        return 0
     return _GRID[0][j * GW + i]
 
 
@@ -467,7 +470,7 @@ class Sim:
                 if t > sim.t_max:
                     sim.finished = False
                     raise Done()
-                if label_at(p.wx, p.wy) == EDGE and lab(p.wx, p.wy) == EDGE and d > 12:
+                if not (MAT[0] <= p.wx <= MAT[1] and MAT[2] <= p.wy <= MAT[3]) and d > 12:   # left the mat
                     sim.finished = False
                     sim.off_mat = True
                     raise Done()
