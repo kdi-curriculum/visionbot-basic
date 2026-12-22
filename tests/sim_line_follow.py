@@ -46,6 +46,36 @@ class Tape(F.World):
         pass
 
 
+class TurnTape(Tape):
+    """Tape, and past lost_cm a thing that only shows while the body is turned rel_lo..rel_hi deg (clockwise,
+    from the heading at lost_cm) and for stub_cm of driving along it: something a search finds beside the end."""
+
+    def __init__(self, tape, lost_cm, rel_lo, rel_hi, stub_cm):
+        super().__init__(tape)
+        self.lost_cm, self.rel_lo, self.rel_hi, self.stub_cm = lost_cm, rel_lo, rel_hi, stub_cm
+        self.h0 = None
+        self.stub_at = None
+
+    @property
+    def line_raw(self):
+        d = S.PLANT.distance()
+        if d < self.lost_cm:
+            return Tape.line_raw.fget(self)
+        if self.h0 is None:
+            self.h0 = S.PLANT.heading
+        rel = S.PLANT.heading - self.h0
+        pattern = '00000'
+        if self.rel_lo <= rel <= self.rel_hi and (self.stub_at is None or d - self.stub_at < self.stub_cm):
+            if self.stub_at is None:
+                self.stub_at = d
+            pattern = '00100'
+        return [DARK if c == '1' else WHITE for c in pattern]
+
+    @line_raw.setter
+    def line_raw(self, v):
+        pass
+
+
 class Pushing(S.Plant):
     """Against a box: the wheels turn (and slip), the body does not."""
 
@@ -56,11 +86,11 @@ class Pushing(S.Plant):
         self.rot = 0.0
 
 
-async def replay(tape, until='end', seconds=6.0, eye=16.1, plant=None):
+async def replay(tape, until='end', seconds=6.0, eye=16.1, plant=None, world=None):
     r = S.new_robot()
     if plant:
         S.PLANT = plant()
-    F.WORLD = Tape(tape)
+    F.WORLD = world or Tape(tape)
     r.p['line_eye_cm'] = eye
     r.p['line_log'] = True
     await r.setup()
@@ -131,6 +161,26 @@ async def t_line_still_seen_is_not_the_end():
     assert ' SWEEP R ' in text, 'did not look to the right, where the line still was\n%s' % text
     assert first_sweep(text) == 'R', 'looked %s first, the line is on the right\n%s' % (first_sweep(text), text)
     return 'quét phải trước, nơi vạch còn thấy'
+
+
+async def t_mat_tape_after_the_t():
+    # 16:50 (1222_165024_fl13_c1, chiều 1), from 103.4 cm: out of the left curve, the eyes cross the T bar under
+    # 3 eyes only (01110, no wide patch), lose the line at 119.2. Sweep left 80: nothing. Sweep right: at about
+    # 63 deg right of the heading at the loss (camera: -38 -> -101) a piece of black tape on the mat edge, 9 cm
+    # behind and below the T, comes under S3; the robot followed it 4 cm, lost it, called the end there and drove
+    # 14 cm on, off the mat. What a search finds must not lie behind where the line was last seen.
+    # first 6 cm: the end of the curve (line under the left eyes, 90..103 cm on the robot), then the log from 103.4
+    # (the log notes only changes of state: 11100 at 104.1 went on as 11000, and S4 slid out to S5 by 00011)
+    tape = [(0, '01100'), (1.0, '11000'), (6.0, '00110'), (6.7, '11100'), (6.8, '11000'), (9.7, '01100'),
+            (10.0, '00010'), (12.0, '00011'), (12.3, '00001'), (15.6, '00100'), (16.8, '01000'), (19.4, '01110'),
+            (20.0, '00011'), (21.8, '00000')]
+    world = TurnTape(tape, 21.8, 55, 70, 4.0)
+    r, res, text, t = await replay(tape, seconds=14.0, world=world)
+    after = text.split(' LOST ', 1)[-1] if ' LOST ' in text else ''
+    assert world.stub_at is not None, 'the search never looked where the tape is\n%s' % text
+    assert ' FOUND' not in after, 'took the tape on the mat edge for the line\n%s' % text
+    assert res == 'end', (res, text)
+    return 'không bám mẩu băng keo phía sau chữ T, báo cuối đường'
 
 
 async def t_stuck_against_box():
