@@ -224,6 +224,7 @@ class VisionBot:
         self._grip_warned = False
         self._line = None
         self._line_task_gen = -1   # generation whose wheel task follow_line() started
+        self._line_swept = []      # sides (1 left, -1 right) the last line search turned to
         self._sonar = None
         self._color = None
 
@@ -1430,10 +1431,12 @@ class VisionBot:
         sp = p['line_turn']
         first = side or 1
         deg = p['line_near_deg'] if slid else p['line_far_deg']
+        self._line_swept = []
         for s in ((first, -first) if both else (first,)):
             far = min(deg, p['line_turn_max'] + s * (a0 - ref))
             if far <= 0:
                 continue
+            self._line_swept.append(s)
             self._line_note('SWEEP %s %d' % ('L' if s > 0 else 'R', far), d)
             seen = await self._line_sweep(run, s, sp, a0, far, 6000)
             if seen is None:
@@ -1456,8 +1459,9 @@ class VisionBot:
             if seen:
                 self._line_note('FOUND', d)
                 return True
+            # not seen again: it is near, follow on from here ('near': the caller keeps where the line was lost)
             await self._line_turn_to(run, heading)
-            return run[0] == self._gen
+            return 'near' if run[0] == self._gen else False
         self._line_note('NOTFOUND', d)
         await self._line_turn_to(run, a0)
         return False
@@ -1520,7 +1524,13 @@ class VisionBot:
         other_at = None      # cm where only a line that is not ours came under the eyes
         search_at = None
         searches = 0         # searches in a row without getting further
+        first_lost = None    # where the first of them lost the line
+        swept = []           # sides looked at since the line was lost at swept_at
+        swept_at = None
         stuck = None         # (side of the line, heading, ms) while steering without the eyes or heading changing
+        ox = oy = 0.0        # axle by odometry (cm, in the frame of the gyro heading)
+        d_odo = 0.0
+        eye_pts = []         # (cm, x, y) of the eyes every 0.25 cm of the last 15 cm: where an end was seen
         v = self._line_eyes()
         if v is None:
             return self._line_stop_why('không thấy cảm biến line', 0)
@@ -1541,6 +1551,14 @@ class VisionBot:
             if v is None:
                 return self._line_stop_why('mất cảm biến line', d)
             n = sum(v)
+            hr = math.radians(self._heading)
+            ox += (d - d_odo) * math.cos(hr)
+            oy += (d - d_odo) * math.sin(hr)
+            d_odo = d
+            if not eye_pts or d - eye_pts[-1][0] >= 0.25:
+                eye_pts.append((d, ox + eye * math.cos(hr), oy + eye * math.sin(hr)))
+                while d - eye_pts[0][0] > 15:
+                    eye_pts.pop(0)
             if not turned or abs(d - turned[-1][0]) >= 1:
                 turned.append((d, self._heading))
                 while d - turned[0][0] > 12:
@@ -1582,7 +1600,7 @@ class VisionBot:
                 wide_end = d
                 wide_at = None
                 skip_wide = False
-            if wide_end is not None and d - wide_end > 1:
+            if wide_end is not None and d - wide_end > 0.3:
                 for blob in blobs:
                     if abs(blob[0]) <= 1 and sum(blob[1]) <= 2:
                         goes_on = True
@@ -1648,7 +1666,9 @@ class VisionBot:
             lost_n += 1
             if lost_at is None:
                 lost_at = d if other_at is None else other_at
-            at_t = wide_end is not None and wide_straight and d - wide_end < 4   # past the bar of a T
+            # past the bar of a T; not when a line showed near the middle right after the bar (sa ban, noise:
+            # 0.5 cm past the second cross bar, then taken for a branch, called the end there)
+            at_t = wide_end is not None and wide_straight and d - wide_end < 4 and not goes_on
             if lost_n < (3 if at_t else 2):
                 await asyncio.sleep_ms(p['line_loop_ms'])
                 continue
@@ -1658,8 +1678,16 @@ class VisionBot:
                     return 'cut'
                 searches = searches + 1 if search_at is not None and d - search_at < 2 else 0
                 search_at = d
-                if searches >= 4:
+                if searches == 0:
+                    first_lost = lost_at
+                if searches >= 4 and until != 'end':
                     return self._line_stop_why('tìm mãi không đi tiếp được', d)
+                if searches >= 4:
+                    # what the searches found led nowhere (the bend behind, a stub of the T bar: sa ban runs
+                    # with noise, eyes 16 cm ahead at the end of a bend): the line ended where the first lost it
+                    self._line_note('NOWHERE', d, v)
+                    end = first_lost
+            if end is None:
                 slid = pos is not None and abs(pos) >= 1
                 if far and mark_bend and mark_at is not None and d - mark_at < 6:
                     side = -mark_bend   # lost at a cross line in a bend: ours goes on where the bend goes
@@ -1681,15 +1709,20 @@ class VisionBot:
                 found = await self._line_search(run, side, slid, d, ref, not t_end)
                 if run[0] != self._gen:
                     return 'cut'
+                swept = swept + self._line_swept if found == 'near' or swept_at == lost_at else self._line_swept
+                swept_at = lost_at
                 if found:
                     for blob in self._line_blobs(self._line_eyes() or (0, 0, 0, 0, 0)):
                         if blob[1][2]:
                             pos = blob[0]
-                    lost_at = None
                     lost_n = 0
-                    other_at = None
-                    wide_end = None
-                    mark_at = None
+                    if found is True:
+                        # 'near' (seen while turning, not again): if it stays lost, the end is where it was
+                        # lost first, not where the turned body loses it again (sa ban runs with noise)
+                        lost_at = None
+                        other_at = None
+                        wide_end = None
+                        mark_at = None
                     found_at = d
                     out = False
                     t_seen = _ms()
@@ -1699,10 +1732,32 @@ class VisionBot:
                 # Not found. Line last under an outermost eye: it ran off to that side, lost and not the end
                 # (robot run 1222_101821 called that the end). Otherwise it ran out ahead of the eyes, or both
                 # sides have been swept wide: the end.
-                if not t_end and pos is not None and abs(pos) >= 2:
+                # Swept that side and nothing there: the line ended while the body was still in the bend (eyes
+                # 16 cm ahead, 14 cm of straight after the last bend: sa ban runs with noise).
+                if (not t_end and pos is not None and abs(pos) >= 2
+                        and (1 if pos < 0 else -1) not in swept):
                     return self._line_stop_why('vạch trôi ra ngoài mắt, không tìm lại được', d)
                 end = mark_at if t_end and mark_at is not None else lost_at
-            rest = end + eye - (self._line_cm() - d0)
+            # The axle goes to where the eyes saw the end (odometry). A search may have turned the body since:
+            # straight on in that heading ended beside the line (sa ban runs with noise), so turn to the point.
+            d = self._line_cm() - d0
+            hr = math.radians(self._heading)
+            ox += (d - d_odo) * math.cos(hr)
+            oy += (d - d_odo) * math.sin(hr)
+            seen = [q for q in eye_pts if q[0] <= end + 0.01] or eye_pts[:1]
+            if seen:
+                dx = seen[-1][1] - ox
+                dy = seen[-1][2] - oy
+                rest = math.sqrt(dx * dx + dy * dy)
+                turn = (math.degrees(math.atan2(dy, dx)) - self._heading + 180) % 360 - 180
+                if rest < 1.5 or (abs(turn) > 90 and rest < 3):
+                    rest = 0.0     # there already, or just past it (coasted)
+                elif abs(turn) > 4:
+                    self._line_note('END TURN %d' % turn, d, v)
+                    if not await self._line_turn_to(run, self._heading + turn):
+                        return 'cut'
+            else:
+                rest = end + eye - d
             if cm is not None:
                 rest = min(rest, cm - d)
             self._line_note('END +%.1f' % rest, d, v)

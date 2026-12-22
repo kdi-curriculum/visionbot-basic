@@ -228,6 +228,28 @@ def t_cross_poses():
     return '8/8 vị trí qua được ngã tư đầu'
 
 
+def t_end_after_search():
+    # Sa ban with noise (tools/sim_follow_batch.py, 8e0e523): near the far end the eyes (16 cm ahead) leave the
+    # line while the body is still in the bend. The searches turn the body, then the robot drove the rest
+    # straight on in the new heading (ended beside the line, false end), found a stub of the T bar or the bend
+    # behind again and again ('lost'), or stopped with 'lost' when the line ran out under an outer eye.
+    # ccw 18: past the second cross bar our line came back under S2 at once and was taken for a branch: the end
+    # of a straight T, no search. Robot run 1222_165024_fl13_c1: found the T bar stem, drove 14 cm off the mat.
+    # The axle must end near the end of the line, whatever the searches did.
+    import sim_follow_batch as B
+    bad = []
+    # every run of seeds 0..19 that failed on 8e0e523 (seeds 20..39 were kept apart to check the fix)
+    for start, seed in (('ccw', 8), ('ccw', 15), ('ccw', 18), ('cw', 2), ('cw', 4), ('cw', 9), ('cw', 13), ('cw', 15),
+                        ('cw', 17)):
+        src = open(PROGRAM, encoding='utf-8').read()
+        res, sim = L.run_one(src, start=start, eye=16.1, seed=seed, noise=True, t_max=90)
+        why, dist, _ = B.classify(res, sim, start)
+        if why != 'ok':
+            bad.append('%s %d: %s %.1f cm' % (start, seed, why, dist))
+    assert not bad, bad
+    return '9/9 lượt có nhiễu dừng gần cuối vạch'
+
+
 def t_laps():
     out = []
     bad = []
