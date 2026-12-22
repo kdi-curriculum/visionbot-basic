@@ -13,6 +13,7 @@ CLI:
   python tools/vbot_link.py scan
   python tools/vbot_link.py load            # bundle vbot + bench into RAM, then listen
   python tools/vbot_link.py cmd "fwd 30 50" "turn right 90 50"
+  python tools/vbot_link.py cmd "time forward 5 1" "trace"   # trace: last run -> results/trace_<time>_cli<n>.csv
 Needs: pip install bleak
 """
 import asyncio
@@ -138,6 +139,37 @@ class Link:
                 return parse_kq(s)
         return None
 
+    async def ask_trace(self, timeout=30.0):
+        """Send "trace", return the rows [(ms, l, r, h, dl, dr), ...] of the last run; None when the robot has no
+        trace command (old bench) or the reply did not come in full."""
+        while not self.replies.empty():
+            self.replies.get_nowait()
+        await self.send("trace")
+        rows = []
+        want = None
+        t = time.time()
+        while time.time() - t < timeout:
+            try:
+                s = await asyncio.wait_for(self.replies.get(), 0.5)
+            except asyncio.TimeoutError:
+                continue
+            if not s.startswith("KQ"):
+                continue
+            d = parse_kq(s)
+            if "unknown" in d:
+                return None
+            if d.get("trace") == "start":
+                want = int(d.get("rows", 0))
+                rows = []
+            elif "tr" in d and want is not None:
+                for item in str(d.get("d", "")).split(";"):
+                    v = item.split(",")
+                    if len(v) == 6:
+                        rows.append((int(v[0]), float(v[1]), float(v[2]), float(v[3]), float(v[4]), float(v[5])))
+            elif d.get("trace") == "end":
+                return rows if want is not None and len(rows) == want else None
+        return None
+
     async def wait_reply(self, key, timeout=30.0):
         t = time.time()
         while time.time() - t < timeout:
@@ -161,6 +193,26 @@ def parse_kq(s):
             except ValueError:
                 d[k] = v
     return d
+
+
+_N_TRACE = [0]
+
+
+def save_trace(rows, path=None):
+    """Write the rows of Link.ask_trace() to a CSV (default results/trace_<time>_cli<n>.csv), return the path."""
+    if rows is None:
+        _say("   không lấy được trace (bench trên robot chưa có lệnh trace?)")
+        return None
+    if path is None:
+        os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
+        _N_TRACE[0] += 1
+        path = os.path.join(ROOT, "results", "trace_%s_cli%02d.csv" % (time.strftime("%Y%m%d_%H%M%S"), _N_TRACE[0]))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("ms,left_deg,right_deg,heading_deg,duty_left,duty_right\n")
+        for r in rows:
+            f.write("%d,%.1f,%.1f,%.2f,%.1f,%.1f\n" % r)
+    _say("   trace: %d dòng -> %s" % (len(rows), path))
+    return path
 
 
 async def connect(name_prefix="ohstem", address=None):
@@ -210,7 +262,10 @@ async def _cli(argv):
             await link.wait_reply("bench", 30)
         for c in a.commands:
             _say(">> " + c)
-            await link.ask(c, 120)
+            if c == "trace":
+                save_trace(await link.ask_trace(30))
+            else:
+                await link.ask(c, 120)
         await asyncio.sleep(a.listen)
     finally:
         await client.disconnect()

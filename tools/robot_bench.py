@@ -4,7 +4,10 @@
 # "KQ key=value ..." per command. Commands:
 #   setup [E1 E2] | fwd <cm> <speed> | back <cm> <speed> | turn <left|right> <deg> <speed>
 #   time <forward|backward|left|right> <s> <speed> | fault <frozen|jumpy|weak|none> | stop | bat
-#   read | reset | set <param> <value> | params | ping
+#   read | reset | set <param> <value> | params [name ...] | ping
+#   trace: samples of the last fwd/back/turn/time run (robot.log every p['log_ms'] ms, at most 800 rows):
+#     "KQ trace=start rows=N cols=ms,l,r,h,dl,dr", then packets "KQ tr=<k> d=<row>;<row>..." (at most 180 chars),
+#     then "KQ trace=end rows=N packets=K". Row: ms, left and right wheel deg, heading deg, left and right duty %.
 # Step 2 (docs/step2-sensors.md):
 #   grip <open|close> | sonar probe | sonar read [n] | line [led 0|1] | color learn <name> | color check
 # Motion and gripper commands run as tasks so "stop" works while they run.
@@ -61,6 +64,30 @@ def _speed_dev(log, col, sign, want):
     return v, (v - want) * 100 / want
 
 
+_last_log = []
+
+
+async def _send_trace():
+    rows = _last_log
+    _send('KQ trace=start rows=%d cols=ms,l,r,h,dl,dr' % len(rows))
+    await asyncio.sleep_ms(40)
+    k = 0
+    buf = ''
+    for row in rows:
+        item = '%d,%.1f,%.1f,%.2f,%.1f,%.1f' % row
+        if buf and len(buf) + len(item) > 160:
+            k += 1
+            _send('KQ tr=%d d=%s' % (k, buf))
+            buf = ''
+            await asyncio.sleep_ms(40)
+        buf = item if not buf else buf + ';' + item
+    if buf:
+        k += 1
+        _send('KQ tr=%d d=%s' % (k, buf))
+        await asyncio.sleep_ms(40)
+    _send('KQ trace=end rows=%d packets=%d' % (len(rows), k))
+
+
 async def _motion(kind, a):
     t0 = time.ticks_ms()
     d0 = robot.distance()
@@ -84,8 +111,10 @@ async def _motion(kind, a):
         return
     ms = time.ticks_diff(time.ticks_ms(), t0)
     await asyncio.sleep_ms(300)  # let it settle before reading
+    global _last_log
     log = robot.log
     robot.log = None
+    _last_log = log or []
     robot._read_wheels()
     s = 'KQ result=%s ok=%d ms=%d dist=%.2f angle=%.2f wl=%.0f wr=%.0f gyro=%d ratio=%.3f lead=%.3f bat=%.1f' % (
         robot.last_result, 1 if ok else 0, ms, robot.distance() - d0, robot.angle() - h0,
@@ -195,6 +224,8 @@ async def _handle(text):
         _send('KQ setup=1 gyro=%d bias=%.1f bat=%.1f' % (1 if robot._gyro_ok else 0, robot._bias, _bat()))
     elif c in ('fwd', 'back', 'turn', 'time'):
         asyncio.create_task(_motion(c, a))
+    elif c == 'trace':
+        asyncio.create_task(_send_trace())
     elif c == 'grip':
         asyncio.create_task(_grip(a[0]))
     elif c in ('sonar', 'line', 'color'):
@@ -222,9 +253,8 @@ async def _handle(text):
             robot.p[a[0]] = v
         _send('KQ %s=%s' % (a[0], v))
     elif c == 'params':
-        _send('KQ ' + ' '.join('%s=%s' % (k, robot.p[k]) for k in ('turn_ratio', 'lead', 'dead_left', 'dead_right',
-                                                                  'kp', 'kv', 'nudge_duty', 'grip_vib',
-                                                                  'grip_skip_ms')))
+        names = a or ('turn_ratio', 'lead', 'dead_left', 'dead_right', 'kp', 'kv', 'nudge_duty', 'grip_vib', 'grip_skip_ms')
+        _send('KQ ' + ' '.join('%s=%s' % (k, robot.p.get(k)) for k in names))
     else:
         _send('KQ unknown=%s' % c)
 

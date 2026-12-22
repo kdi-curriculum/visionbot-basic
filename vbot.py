@@ -17,7 +17,9 @@
 #
 # Every wheel follows a reference angle on its encoder (position control, no speed PID): the reference moves
 # at the wanted speed, a wheel that falls behind gets more duty until it moves. That is what keeps speed 1-2
-# running and compensates a weak battery. Straight: encoders measure the distance, the gyro holds the heading.
+# running and compensates a weak battery. Below about speed 6 the wheel moves in regular short pulses whose strength
+# is learned, so a sticky wheel steps forward evenly instead of sticking and slipping (22/12).
+# Straight: encoders measure the distance, the gyro holds the heading.
 # Turn in place: encoders drive the wheels, the gyro decides when to stop (wheels slip a lot when turning).
 # Angle convention: turning right (clockwise seen from above) increases the angle.
 import asyncio
@@ -65,12 +67,28 @@ class _Wheel:
         self.prog_pos = 0.0       # stall detection: position at last progress
         self.prog_t = 0
         self.out = 0              # last duty sent (%)
+        self.ph = 1.0
+        self.ppos = 0.0
+        self.fired = False
+        self.pon = 0.0            # pulse mode: pulse length (s) of the current period
+        self.pulse = 0.0          # pulse mode: learned extra duty (%), kept from one command to the next
+        self.miss = 0             # pulse mode: pulses in a row that did not move the wheel
+        self.spd = 0.0            # measured speed (deg/s), low pass
+        self.lpos = 0.0
+        self.kick = 0.0           # extra start duty (%) while a lagging wheel stays still
 
     def sync(self, now):
         self.ref = self.pos
         self.boost = 0.0
         self.prog_pos = self.pos
         self.prog_t = now
+        self.ph = 1.0             # pulse mode: time (s) in the current period; 1.0 starts a new period at once
+        self.ppos = self.pos      # pulse mode: position at the start of the period
+        self.fired = False        # pulse mode: the current period has a pulse
+        self.miss = 0
+        self.spd = 0.0
+        self.lpos = self.pos
+        self.kick = 0.0
 
 
 class VisionBot:
@@ -87,13 +105,41 @@ class VisionBot:
             'lag_max': 40.0,       # deg: the reference waits when a wheel is this far behind
             'accel': 1200.0, 'decel': 1200.0,  # wheel deg/s^2
             'v_min': 30.0,         # wheel deg/s on the final approach
+            # smoother wheels (22/12, tests/sim_smooth.py): smooth 0 = the old controller (_wheel_out_v1)
+            'smooth': 1,
+            'pulse_dps': 70.0,     # wheel deg/s: below this speed the wheel moves in regular pulses
+            'pulse_ms': 100, 'pulse_on_ms': 30,  # period and pulse length
+            'pulse_up': 2.0, 'pulse_down': 1.0, 'pulse_floor': 10.0,  # % per period: adapt the pulse strength
+            'pulse_min': 0.3,      # deg: a pulse that moves the wheel less than this did not move it
+            'pulse_cut': 0.5,      # deg: the pulse ends early when the wheel gets this far ahead
+            'pulse_stretch': 3.0,  # a wheel behind by k steps gets pulses k times longer, at most this
+            # above pulse_dps (22/12 fit to the robot trace 21/12, see _wheel_out)
+            'run_left': 27.5, 'run_right': 27.5,  # %: duty that keeps a turning wheel just moving
+            'curve_a': 250.0,      # deg/s per sqrt(% above run): 30% -> 395 deg/s, 33% -> 586, 40% -> 884
+            'curve_right': 0.92,   # right wheel curve_a factor (29/11: left wheel about 10% faster)
+            'kpw': 3.0,            # wheel deg/s per deg of lag
+            'kp_run': 0.6,         # % per deg of lag, added to the duty from the curve
+            'boost_ki': 0.25,      # % per deg x s: boost integrates the lag (limits -boost_min..boost_max)
+            'boost_min': 10.0,     # %: boost may go this far below 0 when the curve gives too much duty
+            'run_dps': 60.0,       # deg/s: below this the wheel gets the start duty (dead + pulse) faded in
+            'kick_rate': 30.0, 'kick_max': 20.0,  # %/s, %: extra duty while a lagging wheel does not turn
+            'duty_slew': 400.0,    # %/s: duty changes at most this fast while running
+            'push_back': 0.0,      # deg: a wheel this far ahead is pushed back with negative duty (0: never)
+            'duty_fine': 1,        # 1: duty in 0.1% steps (driver register is duty x 10), 0: whole %
             # straight: heading hold, wheel deg per robot deg of error (P) and per robot deg x s (I), limit.
             # main_ble.py used P = 4 without I; here a wheel offset of 1.79 deg already turns the robot 1 deg,
             # so P = 4 oscillated in the simulation (+-5 deg). The I term removes the steady offset caused by
             # one wheel being stronger. To be checked on the robot (bench: "set kh 4").
-            'kh': 1.0, 'kh_i': 2.0, 'kh_max': 30.0,
+            # 22/12: kh_i 2 -> 3, kh_max 30 -> 60, integral limit kh_i_max (robot deg x s) 5 -> 30. On the robot (21/12)
+            # back 20 10 turned 10 deg left while the wheels already steered 10 deg right (floor slip, about 1 deg per
+            # cm backing up): the old integral limit (kh_i x 5 = 10 wheel deg) could not pull it back.
+            'kh': 1.0, 'kh_i': 3.0, 'kh_max': 60.0, 'kh_i_max': 30.0,
             'stall_ms': 2000,      # a lagging wheel that does not move for this long is blocked
             # turning in place
+            # gyro reading x gyro_scale = real rate. 21/12 camera: the robot turned 0.75-1.5% more than the gyro said
+            # (360: +2.7 deg); try 1.0075 to 1.01 after a camera check
+            'gyro_scale': 1.0,
+            'turn_sync': 20.0,     # wheel deg: in a turn the faster wheel waits when the other is this far behind
             'turn_ratio': 2.6,     # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
             'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 250.0, 'turn_min_dps': 15.0,
             'overspeed': 15.0,     # deg/s: gyro faster than the command by this much -> coast
@@ -111,6 +157,7 @@ class VisionBot:
             'grip_nudge_ms': 300,  # same command again: one short squeeze
             'grip_open_ms': 2100, 'grip_close_ms': 2400,  # timed fallback without IMU (rnd/README.md)
             'still_max_ms': 1000,  # gripper waits at most this long for the wheels to stand still
+            'log_ms': 50,          # robot.log sample period (bench tool, command "trace")
         }
         self._md = None
         self._imu = None
@@ -143,6 +190,7 @@ class VisionBot:
         self._still_sum = 0.0
         self._still_sq = 0.0
         self._fault_sim = None
+        self._gyro_soft = False    # gyro off for this command only (it disagreed with the encoders in a turn)
         self._lcg = 12345
         # distance / encoder heading
         self._raw = [0, 0]
@@ -228,6 +276,7 @@ class VisionBot:
     async def _calibrate(self):
         # ~1 s of gyro samples while still; if the robot is moved, start again (max 4 tries).
         self._gyro_ok = False
+        self._gyro_soft = False
         if self._imu is None:
             _say('không thấy cảm biến góc, quay theo encoder (bù trượt %.2f)' % self.p['turn_ratio'])
             return
@@ -294,7 +343,8 @@ class VisionBot:
     def simulate_gyro_fault(self, kind=None):
         # Test hook (Q17): 'frozen' (reading stops changing), 'jumpy' (random spikes),
         # 'weak' (reads 20% of the real rate, i.e. far from the encoder estimate), None (real sensor again).
-        # The fault stays detected until setup() runs again.
+        # 'frozen' and 'jumpy' stay detected until setup() runs again; 'weak' is found again in every turn (soft fault).
+        # Driving straight the gyro is trusted even when the encoders disagree (wheels slip, 22/12).
         self._fault_sim = kind
 
     def _read_gz(self):
@@ -312,9 +362,35 @@ class VisionBot:
         return raw
 
     def _gyro_fault(self, why):
+        self._gyro_soft = False
         if self._gyro_ok:
             self._gyro_ok = False
             _say('cảm biến góc hỏng (%s), từ giờ quay theo encoder (bù trượt %.2f)' % (why, self.p['turn_ratio']))
+
+    def _gyro_mismatch(self):
+        # Gyro and encoders disagree in a turn: a wheel slips (collision, the gripper rubbing a box: 21/12) or the
+        # gyro reads too little. This command finishes on the encoders; the next command uses the gyro again
+        # (soft fault, 22/12). Before 22/12 the gyro stayed off until setup().
+        if self._same >= 20:
+            self._gyro_fault('số đọc không cập nhật')   # a live gyro never reads the same value 20 times in a row
+            return
+        if self._jumps:
+            self._gyro_fault('số đọc nhảy bất thường')
+            return
+        if self._gyro_ok:
+            self._gyro_ok = False
+            self._gyro_soft = True
+            _say('cảm biến góc lệch xa góc tính từ encoder (bánh trượt, va chạm hay cảm biến hỏng): lệnh này quay theo '
+                 'encoder (bù trượt %.2f), lệnh sau dùng lại cảm biến góc' % self.p['turn_ratio'])
+
+    def _gyro_retry(self):
+        # start of a command after a soft fault: trust the gyro again (hard faults stay until setup())
+        if self._gyro_soft and self._imu is not None:
+            self._gyro_soft = False
+            self._gyro_ok = True
+            self._last_raw = None
+            self._same = self._errs = self._jumps = self._good = 0
+            self._imu_t = time.ticks_us()
 
     def _imu_update(self, idle=False):
         now = time.ticks_us()
@@ -340,7 +416,7 @@ class VisionBot:
         else:
             self._same = 0
         self._last_raw = raw
-        rate = -(raw - self._bias) / GYRO_LSB_PER_DPS
+        rate = -(raw - self._bias) / GYRO_LSB_PER_DPS * self.p['gyro_scale']
         if abs(rate) > 800 or (abs(rate - self._rate) > 400 and dt < 0.03):
             self._jumps += 1
             self._good = 0
@@ -433,6 +509,7 @@ class VisionBot:
     # ------------------------------------------------------------------ helpers
 
     def _claim(self):
+        self._gyro_retry()
         if self._moving:
             self._goal = None  # previous command was interrupted: its heading goal is meaningless
         self._gen += 1
@@ -453,6 +530,93 @@ class VisionBot:
 
     def _wheel_out(self, w, v, dt):
         # duty (%) for wheel w following its reference that moves at v (wheel deg/s)
+        p = self.p
+        if not p['smooth']:
+            return self._wheel_out_v1(w, v, dt)
+        w.dead = p['dead_left'] if w is self.left else p['dead_right']
+        e = w.ref - w.pos
+        # wheel speed (deg/s), low pass over about 30 ms (also while holding, so it is fresh when the wheel starts)
+        if dt > 0:
+            w.spd += ((w.pos - w.lpos) / dt - w.spd) * min(1.0, dt / 0.03)
+        w.lpos = w.pos
+        if abs(v) <= 0.5:
+            return self._wheel_out_v1(w, v, dt)
+        s = 1 if v > 0 else -1
+        x = e * s                       # lag behind the reference (deg), negative when ahead
+        av = abs(v)
+        if av < p['pulse_dps']:
+            # Low speed: regular short pulses (Q15, stick-slip 21/12). A period starts every pulse_ms; it gets a
+            # pulse when the wheel is behind its reference. The pulse strength adapts: +pulse_up when the last
+            # pulse did not move the wheel, -pulse_down when it moved the wheel more than two steps.
+            T = p['pulse_ms'] / 1000
+            step = av * T                 # deg the reference moves in one period
+            w.ph += dt
+            if w.ph >= T:
+                moved = (w.pos - w.ppos) * s
+                if w.fired:
+                    if moved < p['pulse_min']:
+                        w.miss += 1
+                        w.pulse = min(p['boost_max'], w.pulse + p['pulse_up'] * min(w.miss, 3))
+                    else:
+                        w.miss = 0
+                        if moved > 2 * step + p['pulse_min']:
+                            w.pulse = max(-p['pulse_floor'], w.pulse - p['pulse_down'])
+                w.ph = 0.0 if w.ph > 2 * T else w.ph - T
+                w.ppos = w.pos
+                w.fired = x > 0
+                # behind by more than a step (weak battery, speed near pulse_dps): longer pulses
+                w.pon = p['pulse_on_ms'] / 1000 * _clamp(x / max(step, 3.0), 1.0, p['pulse_stretch'])
+            if w.fired and w.ph < w.pon and x > -p['pulse_cut']:
+                u = s * (w.dead + w.pulse) + p['kp'] * e
+            else:
+                u = 0
+        else:
+            # Speed reference (22/12, robot trace 21/12): the controller asks for a wheel speed
+            #   w_cmd = v + kpw * lag                (deg/s)
+            # and turns it into duty with the measured motor curve, speed = curve_a * sqrt(duty - run):
+            #   duty = run + (w_cmd / curve_a)^2
+            # run (27.5%) is the duty that keeps a turning wheel just moving; dead (26-28%) only starts it.
+            # Before: duty = kv * v + kp * e + dead + boost. On the robot 33% already gives 600 deg/s, so that
+            # feed forward (46%) ran the wheel ahead, the "push back" branch then gave -36..-43%: both wheels swung
+            # in opposite phase every ~360 ms, the robot rocked 8.6 deg at speed 50.
+            w.ph = 1.0
+            w.fired = False
+            run = p['run_left'] if w is self.left else p['run_right']
+            a = p['curve_a'] * (1.0 if w is self.left else p['curve_right'])
+            wc = av + p['kpw'] * x
+            # a wheel that is not turning yet needs more than run: dead + the learned pulse level, faded out as
+            # the wheel speeds up to run_dps, plus kick, which grows while the wheel stays still and lags
+            sp = w.spd * s
+            still = _clamp(1 - sp / p['run_dps'], 0.0, 1.0)
+            if sp < p['run_dps'] / 2 and x > 1:
+                w.kick = min(p['kick_max'], w.kick + p['kick_rate'] * dt)
+            else:
+                w.kick = max(0.0, w.kick - 4 * p['kick_rate'] * dt)
+            # kp_run (% per deg of lag) keeps a direct duty gain near run, where the curve alone is flat (speed 10:
+            # 120 deg/s needs only 0.2% above run). Ahead of the reference the duty falls smoothly below run, at
+            # most to 0: no negative duty while moving (push_back 0). boost (% per deg x s, boost_ki) integrates the
+            # lag; it may go negative (boost_min) when run and curve_a give too much duty for this robot.
+            # 22/12 sim (tests/sim_smooth.py, plant robot, speed 50): a gain of 2% per deg when ahead or boost_ki 2
+            # bring the rocking back (4.3 deg; boost_ki 2: 2.3 deg, 12.7 deg with 20 ms driver delay).
+            ud = run + (max(0.0, wc) / a) ** 2 + still * max(0.0, w.dead + w.pulse - run) + w.kick
+            ud += w.boost + p['kp_run'] * x
+            u = s * max(0.0, ud)
+            if p['push_back'] and x < -p['push_back']:
+                u = p['kp'] * e - s * w.dead  # far ahead of the reference: push back (0 = never while moving)
+            # integrate the lag, but not further while the duty is at a limit (anti windup)
+            if not ((u * s >= 100 and x > 0) or (u == 0 and x < 0)):
+                w.boost = _clamp(w.boost + p['boost_ki'] * x * dt, -p['boost_min'], p['boost_max'])
+            # slew limit: at most duty_slew %/s change, except from 0 (start) and to 0 (coast)
+            ds = p['duty_slew'] * dt
+            if u and w.out and u * w.out > 0 and abs(u - w.out) > ds:
+                u = w.out + (ds if u > w.out else -ds)
+            w.out = _clamp(round(u, 1), -100, 100)
+            return w.out
+        w.out = int(_clamp(u, -100, 100))
+        return w.out
+
+    def _wheel_out_v1(self, w, v, dt):
+        # before 22/12 (smooth = 0): relay boost, duty steps 0 <-> dead + boost around the reference
         p = self.p
         e = w.ref - w.pos
         lagging = (e > p['boost_lag'] and v >= 0) or (e < -p['boost_lag'] and v <= 0)
@@ -480,8 +644,12 @@ class VisionBot:
 
     def _drive(self, l, r):
         md = self._md
-        md.set_motors(self.left.port, l * self.left.sign)
-        md.set_motors(self.right.port, r * self.right.sign)
+        if self.p['duty_fine']:
+            md.set_motors_fine(self.left.port, l * self.left.sign)
+            md.set_motors_fine(self.right.port, r * self.right.sign)
+        else:
+            md.set_motors(self.left.port, l * self.left.sign)
+            md.set_motors(self.right.port, r * self.right.sign)
 
     def _stalled(self, w, now, s):
         # True when wheel w lags its reference (direction s) and has not moved 5 deg for stall_ms
@@ -498,7 +666,7 @@ class VisionBot:
         lg = self.log
         if lg is not None and len(lg) < 800:
             ms = time.ticks_diff(_ms(), t0)
-            if not lg or ms - lg[-1][0] >= 50:
+            if not lg or ms - lg[-1][0] >= self.p['log_ms']:
                 lg.append((ms, round(self.left.pos, 1), round(self.right.pos, 1), round(self._heading, 2),
                            self.left.out, self.right.out))
 
@@ -567,7 +735,6 @@ class VisionBot:
         R.sync(now)
         start_l = L.pos
         start_r = R.pos
-        h0 = self._heading
         straight = target is not None or hold
         s = 1 if (vl + vr) >= 0 else -1
         vmax = abs(vl) if straight else 0
@@ -622,12 +789,8 @@ class VisionBot:
                 if hold and self._gyro_ok and reached is None:
                     he = self._goal - self._heading
                     if v > 0:
-                        h_int = _clamp(h_int + he * dt, -5.0, 5.0)
+                        h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                     k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
-                    enc_dh = (pl - pr) / 2 * WHEEL_DIAMETER_MM / WHEEL_TRACK_MM
-                    if abs((self._heading - h0) - enc_dh) > 25:
-                        self._gyro_fault('lệch xa góc tính từ encoder')
-                        k = 0.0
                 lag = max(s * (start_l + s * r + k) - s * L.pos, s * (start_r + s * r - k) - s * R.pos)
                 if target is not None:
                     rem = abs(target) - r
@@ -692,6 +855,7 @@ class VisionBot:
         h0 = self._heading
         w_max = min(p['turn_max_dps'], max(speed * DEG_S_PER_SPEED / p['turn_ratio'], 1.0))
         w_cmd = 0.0
+        rp = 0.0                 # common wheel progress (deg)
         t_us = time.ticks_us()
         t0 = now
         limit = int(3000 + 2000 * deg / w_max + p['nudges'] * 600)
@@ -733,23 +897,29 @@ class VisionBot:
             implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
             turned = abs(self._heading - h0)
             if (implied > 45 and turned < 0.3 * implied) or turned > 2.5 * implied + 30:
-                self._gyro_fault('lệch xa góc tính từ encoder')
+                self._gyro_mismatch()
                 self._heading = h0 + s * implied
                 return 'fault', implied
             w_cmd = min(w_max, w_cmd + p['turn_accel'] * dt, math.sqrt(2 * p['turn_decel'] * rem))
             w_cmd = max(w_cmd, min(p['turn_min_dps'], w_max))
             vw = w_cmd * p['turn_ratio']
+            gl = s * (L.pos - sl)          # progress of each wheel in its own turning direction (wheel deg)
+            gr = -s * (R.pos - sr)
             if w_meas > w_cmd + p['overspeed']:
                 # faster than wanted (momentum, duty floor): coast, re-sync the references (main_ble.py 14/10)
                 L.sync(now)
                 R.sync(now)
+                rp = (gl + gr) / 2
                 L.out = R.out = 0
                 self._drive(0, 0)
             else:
-                if abs(L.ref + s * vw * dt - L.pos) < p['lag_max']:
-                    L.ref += s * vw * dt
-                if abs(R.ref - s * vw * dt - R.pos) < p['lag_max']:
-                    R.ref -= s * vw * dt
+                # one common progress for both wheels (22/12): the faster wheel waits when the other is turn_sync
+                # behind, so the robot turns about the middle of the axle (21/12: the wheel turning backward
+                # went half as far, the axle drifted 4-8 cm per 180 deg)
+                if rp - min(gl, gr) < p['turn_sync']:
+                    rp += vw * dt
+                L.ref = sl + s * rp
+                R.ref = sr - s * rp
                 self._drive(self._wheel_out(L, s * vw, dt), self._wheel_out(R, -s * vw, dt))
             self._record(t0)
             for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
@@ -1062,11 +1232,8 @@ class VisionBot:
                     h_int = 0.0
                 he = self._goal - self._heading
                 if abs(cur[0]) > 0.5:
-                    h_int = _clamp(h_int + he * dt, -5.0, 5.0)
+                    h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                 k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
-                enc_dh = ((L.pos - seg[1]) - (R.pos - seg[2])) / 2 * WHEEL_DIAMETER_MM / WHEEL_TRACK_MM
-                if abs((self._heading - seg[0]) - enc_dh) > 25:
-                    self._gyro_fault('lệch xa góc tính từ encoder')
             elif seg is not None:
                 # leaving a straight stretch: keep the references where they are (no jump), forget the goal
                 base[0] += k

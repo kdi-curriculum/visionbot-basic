@@ -16,6 +16,9 @@ Với --camera [URL] (cam_live.py, mặc định http://127.0.0.1:8765; cần op
 chỉnh --camera-calib): trước và sau mỗi lượt chụp ảnh, định vị marker trên nóc robot, tự điền quãng tiến, lệch ngang,
 góc quay làm số đo (Enter giữ số camera, gõ số thước để thay), quay video results/video/<giờ>_<phần>_<bài>_<lượt>.mp4.
 Không có camera hay không thấy marker thì hỏi thước như cũ.
+
+Sau mỗi lượt chạy bánh (fwd, back, turn, time), script lấy log của lượt đó (lệnh bench `trace`: ms, góc bánh trái,
+phải, hướng, duty trái, phải) và lưu vào results/trace_<giờ>_<lượt>.csv; cột trace_file của CSV chính ghi tên file.
 """
 import argparse
 import asyncio
@@ -36,11 +39,13 @@ DATA_SKIP = {"result", "ms", "dist", "angle", "wl", "wr", "gyro", "still_l", "st
 
 COLS = ["time", "robot", "battery_label", "battery_v", "section", "test", "rep", "command", "robot_result", "robot_ms",
         "robot_dist_cm", "robot_angle_deg", "wheel_l_deg", "wheel_r_deg", "gyro_ok", "still_l_ms", "still_r_ms",
-        "dev_l_pct", "dev_r_pct", "ruler", "ruler_lateral_cm", "q18_limit", "q18_pass", "note", "data"]
+        "dev_l_pct", "dev_r_pct", "ruler", "ruler_lateral_cm", "q18_limit", "q18_pass", "note", "data", "trace_file"]
 # --camera: where ruler / ruler_lateral_cm came from, raw camera numbers (vbot signs: right positive), video file
 CAMERA_COLS = ["ruler_source", "camera_forward_cm", "camera_lateral_cm", "camera_heading_deg", "camera_marker_err_pct",
                "camera_note", "video"]
 COLS += CAMERA_COLS
+TRACE_COLS = ["ms", "left_deg", "right_deg", "heading_deg", "duty_left", "duty_right"]
+MOTION_CMDS = ("fwd", "back", "turn", "time")
 COLOR_STEPS = [("red", "giấy đỏ"), ("green", "giấy xanh lá"), ("blue", "giấy xanh dương"), ("floor", "nền sa bàn (trắng)"),
                ("line", "vạch đen")]
 
@@ -103,8 +108,11 @@ class Bench:
     _cam_run = False    # the last run() used the camera; cleared by write()
     _sources = ()
 
-    def __init__(self, link, writer, fh, battery, robot=""):
+    def __init__(self, link, writer, fh, battery, robot="", trace_base=None):
         self.link = link
+        self.trace_base = trace_base   # results/trace_<giờ>: + _<lượt>.csv; None: không lấy trace
+        self.n_trace = 0
+        self.last_trace = ""
         self.robot = robot
         self.w = writer
         self.fh = fh
@@ -122,6 +130,21 @@ class Bench:
             self.bat_v = d["bat"]
         return d
 
+    async def save_trace(self):
+        rows = await self.link.ask_trace(30)
+        if rows is None:
+            say("    không lấy được trace (bench cũ trên robot chưa có lệnh trace?): bỏ trace từ giờ")
+            self.trace_base = None
+            return
+        self.n_trace += 1
+        path = "%s_%02d.csv" % (self.trace_base, self.n_trace)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(TRACE_COLS)
+            w.writerows(rows)
+        self.last_trace = os.path.basename(path)
+        say("    trace: %d dòng -> %s" % (len(rows), self.last_trace))
+
     def write(self, section, test, rep, command, d, ruler=None, lateral=None, limit="", ok=None, note=""):
         row = {
             "time": time.strftime("%Y-%m-%d %H:%M:%S"), "robot": self.robot, "battery_label": self.battery,
@@ -134,8 +157,10 @@ class Bench:
             "ruler_lateral_cm": fmt(lateral), "q18_limit": limit,
             "q18_pass": "" if ok is None else ("dat" if ok else "KHONG DAT"), "note": note,
             "data": " ".join("%s=%s" % (k, fmt4(v)) for k, v in d.items() if k not in DATA_SKIP),
+            "trace_file": self.last_trace,
         }
         row.update(self.camera_fields())
+        self.last_trace = ""
         self.w.writerow(row)
         self.fh.flush()
         self.rows.append(row)
@@ -148,15 +173,20 @@ class Bench:
         """cmd() for one measured run; with the camera: locate before and after, one video per run."""
         self._cam_run = False
         self._sources = []
+        self.last_trace = ""
         if self.cam is None:
-            return await self.cmd(text, timeout)
-        await asyncio.to_thread(self.cam.begin, section, test, rep)
-        try:
             d = await self.cmd(text, timeout)
-        finally:
-            await asyncio.to_thread(self.cam.end)
-            self._cam_run = True
-        say("    " + self.cam.summary())
+        else:
+            await asyncio.to_thread(self.cam.begin, section, test, rep)
+            try:
+                d = await self.cmd(text, timeout)
+            finally:
+                await asyncio.to_thread(self.cam.end)
+                self._cam_run = True
+            say("    " + self.cam.summary())
+        # the trace comes after the video stopped (sending 800 rows takes a few seconds)
+        if d and self.trace_base and text.split()[0] in MOTION_CMDS:
+            await self.save_trace()
         return d
 
     def _cam_motion(self):
@@ -321,7 +351,7 @@ class Bench:
             say("    robot: %s, gyro_ok=%s (mong đợi 0), góc ước theo encoder %.1f độ" % (
                 d.get("result"), fmt(d.get("gyro")), d.get("angle", 0)))
             ruler = await self.measure("Góc đo bằng thước đo góc (độ)", self.cam_turn("right", 90))
-            note = await ask("    Robot có in 'VisionBot: cảm biến góc hỏng (...)' không? (Enter nếu có, ghi chú nếu không): ")
+            note = await ask("    Robot có in 'VisionBot: cảm biến góc hỏng (...)' (kiểu weak: 'cảm biến góc lệch xa ...') không? (Enter nếu có, ghi chú nếu không): ")
             ok = d.get("gyro") == 0 and d.get("ok") == 1
             self.write("fault", "fault_%s" % kind, 1, c, d, ruler, None, "chuyển sang encoder, in cảnh báo", ok, note)
             await self.cmd("fault none", 10)
@@ -457,7 +487,8 @@ async def main(argv):
         battery = "low" if k.startswith("y") else "full"
     os.makedirs(a.out, exist_ok=True)
     step2 = all(s in SECTIONS2 for s in sections)
-    path = os.path.join(a.out, "q17%s_%s_%s.csv" % ("s2" if step2 else "", time.strftime("%Y%m%d_%H%M%S"), battery))
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    path = os.path.join(a.out, "q17%s_%s_%s.csv" % ("s2" if step2 else "", stamp, battery))
     cam = open_camera(a.camera, a.camera_calib, os.path.join(a.out, "video")) if a.camera else None
     say("Bật robot, để gần máy (dưới 3 m), đóng app OhStem nếu đang nối với robot.")
     try:
@@ -468,7 +499,7 @@ async def main(argv):
     fh = open(path, "w", newline="", encoding="utf-8-sig")  # utf-8-sig: Excel trên Windows đọc đúng tiếng Việt
     w = csv.DictWriter(fh, fieldnames=COLS)
     w.writeheader()
-    b = Bench(link, w, fh, battery, getattr(dev, "name", "") or "")
+    b = Bench(link, w, fh, battery, getattr(dev, "name", "") or "", os.path.join(a.out, "trace_" + stamp))
     b.cam = cam
     try:
         if not a.no_load:

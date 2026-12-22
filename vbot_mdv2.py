@@ -224,6 +224,12 @@ class MotorDriverV2():
             if motors&i:
                 self._set_motors_esp(i ,speed)
         
+    def set_motors_fine(self, motors, duty):
+        # visionbot-basic 22/12: duty -100.0..100.0 in 0.1% steps (the register already takes duty x 10).
+        # M1/M2/E1/E2 only (M3, M4 run on the ESP32 pins with whole %).
+        d = int(round(max(-100.0, min(100.0, duty)) * 10))
+        self._write_16_array(MDV2_REG_MOTOR_INDEX, [motors, d])
+
     def stop(self, motors=ALL):
         self._set_motors_esp(motors ,0)
         self.set_motors(motors, 0)
