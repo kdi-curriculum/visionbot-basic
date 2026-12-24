@@ -89,6 +89,7 @@ run sim_sensors "$PY" tests/sim_sensors.py
 run sim_bench "$PY" tests/sim_bench.py
 run sim_app_stop "$PY" tests/sim_app_stop.py
 if [ -f tests/sim_smooth.py ]; then run sim_smooth "$PY" tests/sim_smooth.py --check; fi
+run sim_drive "$PY" tests/sim_drive.py
 if "$PY" -c 'import cv2, numpy' >/dev/null 2>&1; then
   run sim_camera "$PY" tests/sim_camera.py
 else

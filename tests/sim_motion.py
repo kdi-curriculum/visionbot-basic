@@ -101,6 +101,12 @@ class Plant:
         self.curve_a = None          # (left, right) deg/s per sqrt(% above kinetic); None: linear model
         self.delay_s = 0.0           # duty reaches the motor this late (driver MCU, I2C)
         self.pending = []
+        # motor model fitted to the robot traces of 24/12 (tests/sim_drive.py), used instead of the two above when
+        # `gain` is set: w' = (gain * (duty - friction) - w) / tau, the friction (`kinetic`, %) acting against the
+        # motion; a standing wheel starts above `stiction`. brake() damps with tau_brake.
+        self.gain = None             # (left, right) wheel deg/s per % duty
+        self.tau = 0.25
+        self.tau_brake = None        # None: as tau
         self.full = [1650.0, 1500.0]  # deg/s at 100% (left wheel ~10% faster, as measured 29/11)
         self.battery = 1.0
         self.blocked = [False, False]
@@ -200,6 +206,9 @@ class Plant:
             if self.blocked[i]:
                 self.w[i] = 0.0
                 continue
+            if self.gain:
+                self._linear_motor(i, u, w, dt)
+                continue
             if self.brake[i]:
                 acc[i] = (0 - w) / 0.01
             elif abs(u) < self.stiction[i] and abs(w) < 5:
@@ -240,7 +249,8 @@ class Plant:
                 if (self.brake[i] or self.u[i] == 0) and nw * w < 0:
                     nw = 0.0
                 self.w[i] = nw
-            self.th[i] += self.w[i] * dt
+            if not self.gain:
+                self.th[i] += self.w[i] * dt
         if self.lifted:
             self.rot = 0.0
             return
@@ -257,6 +267,24 @@ class Plant:
         h = math.radians(self.heading)
         self.x += fwd * math.cos(h) * dt
         self.y += fwd * math.sin(h) * dt
+
+    def _linear_motor(self, i, u, w, dt):
+        brake = self.brake[i]
+        if brake:
+            u = 0.0
+        if abs(w) < 1.0 and abs(u) <= self.stiction[i]:
+            self.w[i] = 0.0
+        else:
+            s = math.copysign(1.0, w if abs(w) >= 1.0 else u)
+            gain = self.gain[i] * self.battery
+            # battery: the same duty gives that fraction of the voltage, the friction stays
+            target = gain * u - s * self.gain[i] * self.kinetic[i]
+            tau = self.tau_brake if brake and self.tau_brake else self.tau
+            nw = w + (target - w) * dt / tau
+            if nw * w < 0 and abs(u) <= self.stiction[i]:
+                nw = 0.0
+            self.w[i] = nw
+        self.th[i] += self.w[i] * dt
 
     def distance(self):
         return (self.th[0] * self.sign[0] + self.th[1] * self.sign[1]) / 2 * math.pi * 65 / 3600
