@@ -258,7 +258,7 @@ async def _handle(text):
             robot.p[a[0]] = v
         _send('KQ %s=%s' % (a[0], v))
     elif c == 'params':
-        names = a or ('turn_ratio', 'lead', 'dead_left', 'dead_right', 'kp', 'kv', 'nudge_duty', 'grip_vib', 'grip_skip_ms')
+        names = a or ('turn_ratio', 'lead', 'dead_left', 'dead_right', 'kp', 'kv', 'creep_duty', 'grip_vib', 'grip_skip_ms')
         _send('KQ ' + ' '.join('%s=%s' % (k, robot.p.get(k)) for k in names))
     else:
         _send('KQ unknown=%s' % c)
