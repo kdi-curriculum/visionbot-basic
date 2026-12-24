@@ -32,7 +32,7 @@ def plant_setup(name):
         P.stiction = [20.0, 18.0]
         P.kinetic = [12.0, 12.0]
         if name == 'lifted_robot':
-            P.curve_a = (250.0, 230.0)
+            P.curve_a = (264.0, 243.0)
             P.delay_s = 0.01
             P.rise_s = 0.02
             S.I2C_COST_S = 0.001
@@ -123,8 +123,8 @@ async def t_printed_line(out):
     raw = r._md.get_encoder()
     lines = [l for l in out.text().splitlines() if 'VisionBot: bánh' in l]
     assert len(lines) == 2, lines
-    assert lines[0].startswith('VisionBot: bánh trái quay 10.00 vòng (115'), lines
-    assert lines[1].startswith('VisionBot: bánh phải quay 1.00 vòng (11'), lines
+    assert lines[0].startswith('VisionBot: bánh trái quay 10.00 vòng (109'), lines
+    assert lines[1].startswith('VisionBot: bánh phải quay 1.00 vòng (10'), lines
     ticks = int(lines[0].split('(')[1].split()[0])
     assert abs(ticks - raw[0]) <= 1, ('printed %d, encoder %d' % (ticks, raw[0]))   # measured, not the target
     return ' | '.join(l[len('VisionBot: '):] for l in lines)

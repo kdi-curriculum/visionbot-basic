@@ -64,7 +64,7 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 - Dưới `pulse_dps` (70 độ bánh/giây, tức tốc độ dưới 6): **xung đều**. Mỗi `pulse_ms` (100 ms) bắt đầu một chu kì; bánh còn sau tham chiếu thì được một xung `pulse_on_ms` (30 ms; 20 ms trước 22/12, robot 21/12 đứng 470/870 ms với 20 ms, 310/510 ms với 30 ms) mức `dead + pulse + kp × sai góc`, xung tắt sớm khi bánh vượt tham chiếu `pulse_cut` (0,5 độ). Mức `pulse` tự học theo từng bánh và giữ sang lệnh sau: xung không làm bánh nhích `pulse_min` (0,3 độ) thì tăng `pulse_up` (2%, gấp 2, gấp 3 nếu trượt liên tiếp); nhích quá hai bước thì giảm `pulse_down` (1%). Bánh tụt quá một bước (tối thiểu 3 độ) thì xung dài ra theo số bước tụt, tối đa `pulse_stretch` (3) lần. Bánh nhích từng bước nhỏ đều đặn (khoảng 1,2 độ ở tốc độ 1), nên không đứng lâu hơn vài chu kì.
 - Từ `pulse_dps` trở lên (sửa lần hai 22/12, theo trace robot 21/12): bộ điều khiển xin một tốc độ bánh `w = tốc độ + kpw × độ tụt` (độ/giây), rồi đổi ra duty theo đường cong motor đo được, tốc độ = `curve_a × √(duty − run)`:
   duty = `run + (w / curve_a)² + kp_run × độ tụt + boost`, cộng phần khởi động khi bánh còn đứng (`dead + pulse` giảm dần tới `run_dps`, cộng `kick` tăng dần khi bánh tụt mà không quay).
-  - `run` (27,5%) là duty giữ bánh đang quay vừa đủ chạy; `dead` chỉ để khởi động. Trên robot 33% đã cho khoảng 600 độ/giây, nên bù thuận cũ `kv × tốc độ + dead` (46% ở tốc độ 50) làm bánh vượt tham chiếu, rồi nhánh đẩy lùi cho −36…−43%: hai bánh lắc ngược pha mỗi khoảng 360 ms, robot lắc 8,6–10,4 độ.
+  - `run` (27,5%) là duty giữ bánh đang quay vừa đủ chạy; `dead` chỉ để khởi động. Trên robot 33% đã cho khoảng 600 độ/giây (tính với 1.152 xung/vòng, tức khoảng 630 độ bánh thật), nên bù thuận cũ `kv × tốc độ + dead` (46% ở tốc độ 50) làm bánh vượt tham chiếu, rồi nhánh đẩy lùi cho −36…−43%: hai bánh lắc ngược pha mỗi khoảng 360 ms, robot lắc 8,6–10,4 độ.
   - Khi bánh vượt tham chiếu, duty giảm êm dưới `run` rồi tới 0, không âm khi đang chạy (`push_back` 0). Đặt `push_back` > 0 thì bánh vượt quá ngần ấy độ bị đẩy ngược như bản trước.
   - `boost` là tích phân của độ tụt (`boost_ki` 0,25 %/(độ × giây), từ −`boost_min` đến `boost_max`), ngừng tích khi duty chạm 0 hay 100 (chống tích quá). `boost` âm được để bù khi `run` và `curve_a` cho duty quá cao với robot đó.
   - Duty đổi không quá `duty_slew` (400 %/giây) mỗi bước, trừ lúc bật từ 0 và lúc về 0.
@@ -82,7 +82,7 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 2. Phanh sớm khi góc còn lại nhỏ hơn tốc quay × `lead` (bắt đầu 0,06 giây, tự học sau mỗi lần), chờ robot đứng yên.
 3. Chốt: xung ngắn 35% dài 30 ms + 15 ms mỗi độ sai (tối đa 150 ms), theo chiều còn thiếu, tới khi sai dưới 1 độ, tối đa 8 xung. Xung không nhích được thì tăng 5%; nhích quá đích thì xung ngắn lại một nửa.
 
-Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `turn_ratio` (độ bánh mỗi độ robot, bắt đầu 2,6; lý thuyết không trượt 116,6 / 65 = 1,79).
+Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `turn_ratio` (độ bánh mỗi độ robot, bắt đầu 2,74; lý thuyết không trượt 116,6 / 65 = 1,79).
 
 **Hướng mục tiêu nối tiếp.** Các lệnh chính xác (đi N cm, quay N độ, đi N giây theo hướng tới/lùi) nối tiếp nhau theo hướng đã lệnh, không theo hướng đo được, nên sai số không cộng dồn: đi vuông 4 cạnh về đúng hướng ban đầu. Lệnh bị cắt, lệnh quay theo giây, `set_wheels`, `move` quay, hoặc robot lệch quá 15 độ so với hướng lệnh (bị nhấc lên, bị xoay tay) thì lấy hướng hiện tại làm mốc mới.
 
@@ -114,20 +114,20 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 
 ## Nhóm kiểm tra phần cứng (debug, 24/12)
 
-Thắng yêu cầu 24/12: "Để quay bánh theo số vòng. (robot không di chuyển). Xem số pin". Hiểu là robot được **kê bánh khỏi mặt bàn**: khối chỉ quay bánh, không lái robot, nên không giữ hướng bằng gyro. **Mới kiểm trên mô phỏng (`tests/sim_debug.py`), chưa chạy trên robot.**
+Thắng yêu cầu 24/12: "Để quay bánh theo số vòng. (robot không di chuyển). Xem số pin". Hiểu là robot được **kê bánh khỏi mặt bàn**: khối chỉ quay bánh, không lái robot, nên không giữ hướng bằng gyro. Kiểm trên mô phỏng (`tests/sim_debug.py`); `turn_wheel` đã chạy trên robot 24/12 ở tốc độ 30, 5 và 10 vòng (`docs/gearbox.md` mục 2).
 
-**`turn_wheel(wheel, direction, revolutions, speed=30)`.** Đánh dấu một vạch trên bánh, cho quay N vòng, xem vạch có về đúng chỗ. 1 vòng = `TICKS_PER_REV` (1.152) xung của encoder bánh đó. Số vòng lẻ được (0,5); trị âm lấy trị tuyệt đối; 0 vòng hay tốc độ 0 thì trả về ngay, không cắt lệnh đang chạy. Bánh không chọn được thả (không cấp điện, không phanh), kể cả khi lệnh trước đang cho nó quay. "Cả hai" quay cùng chiều, chung một tiến độ, mỗi bánh đo và dừng theo encoder riêng.
+**`turn_wheel(wheel, direction, revolutions, speed=30)`.** Đánh dấu một vạch trên bánh, cho quay N vòng, xem vạch có về đúng chỗ. 1 vòng = `TICKS_PER_REV` (1.092) xung của encoder bánh đó. Số vòng lẻ được (0,5); trị âm lấy trị tuyệt đối; 0 vòng hay tốc độ 0 thì trả về ngay, không cắt lệnh đang chạy. Bánh không chọn được thả (không cấp điện, không phanh), kể cả khi lệnh trước đang cho nó quay. "Cả hai" quay cùng chiều, chung một tiến độ, mỗi bánh đo và dừng theo encoder riêng.
 
 - **Vòng điều khiển** là vòng đi thẳng sẵn có (`_run_wheels`), không giữ hướng, bỏ bánh không chọn.
 - **Dừng:** giữ bánh ở tham chiếu đứng yên thì nó lắc ±15 độ, nên bánh được **phanh ngay khi tới vạch**. Tham chiếu chậm xuống `v_min` (30 độ/giây) từ 45 độ trước vạch cho bánh bò tới, rồi chạy tiếp quá vạch (tối đa 60 độ) để bánh dừng non vẫn được đẩy, hay bị báo chặn sau 2 giây. Vì bò đoạn cuối, lệnh lâu hơn thời gian tính theo tốc độ khoảng 1,5 giây.
 - **Không cộng dồn sai số:** lần gọi sau mà bánh còn trong 6 độ quanh chỗ lần trước phải tới thì tính từ chỗ đó. Bánh bị xoay tay hơn 6 độ, hay lệnh khác đã quay nó, thì tính từ chỗ đang đứng.
 - **Không tính là đi:** số vòng quay **không cộng vào `distance()`**, kể cả khi bị cắt giữa chừng. Không có gyro thì `angle()` cũng không đổi (có gyro thì góc vẫn theo gyro, xoay robot trên tay vẫn đếm). Lệnh đi thẳng kế tiếp lấy hướng hiện tại làm mốc, không lái về hướng cũ.
-- **In ra terminal** khi xong, mỗi bánh một dòng, số đo thật từ encoder: `VisionBot: bánh trái quay 10.00 vòng (11520 xung)`. Số dương là đúng chiều đã lệnh. Lệch hơn 5 độ thì thêm `bánh trái còn lệch ... độ`.
+- **In ra terminal** khi xong, mỗi bánh một dòng, số đo thật từ encoder: `VisionBot: bánh trái quay 10.00 vòng (10920 xung)`. Số dương là đúng chiều đã lệnh. Lệch hơn 5 độ thì thêm `bánh trái còn lệch ... độ`.
 - **Bảo vệ như lệnh khác:** tự khởi tạo, `stop()` và nút Dừng của app, lệnh mới thay lệnh cũ, bánh chặn 2 giây (chỉ xét bánh đã chọn), hết giờ, mất I2C, `last_result`.
 
 Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô hình: có và không tải, pin yếu, ma sát dính; tính cả phần trôi 1 giây sau lệnh): tệ nhất 3,2 độ (không tải, tốc độ 100), còn lại dưới 1,6 độ. Robot thật trôi sau khi phanh bao nhiêu thì chưa đo.
 
-**Chốt `TICKS_PER_REV`:** nếu bánh thật là 1.170 xung mỗi vòng thì sau 10 vòng vạch còn thiếu khoảng 55 độ (mỗi vòng 5,6 độ), terminal vẫn in 10,00 vòng (`docs/gearbox.md` mục 2).
+**Chốt `TICKS_PER_REV` (đo trên robot 24/12):** với số cũ 1.152, sau 10 vòng vạch đi dư khoảng 205 độ. Số đúng là khoảng 1.092 (`docs/gearbox.md` mục 2). Terminal luôn in đúng số vòng lệnh dù số này sai, nên phải nhìn vạch.
 
 **`battery()`.** Đọc điện áp từ mạch MDV2, không cần `setup()` (như các khối cảm biến). Dưới 6,5 V là yếu; gần 0 là chưa bật công tắc pin. Mạch động cơ không trả lời thì trả -1 và in nhắc một lần, không ném lỗi. Không đổi ra phần trăm vì chưa có đường cong xả.
 
@@ -158,7 +158,7 @@ Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô
 | `smooth` | 1 | 22/12: 0 là bộ điều khiển trước 22/12, để so trên robot |
 | `pulse_dps`, `pulse_ms`, `pulse_on_ms` | 70 độ bánh/giây, 100 ms, 30 ms | Mô phỏng ma sát Stribeck (`tests/sim_smooth.py`); `pulse_on_ms` 30 theo robot 21/12 |
 | `pulse_up`, `pulse_down`, `pulse_floor`, `pulse_min`, `pulse_cut`, `pulse_stretch` | 2%, 1%, 10%, 0,3 độ, 0,5 độ, 3 | Mô phỏng |
-| `run_left`, `run_right`, `curve_a`, `curve_right` | 27,5%, 27,5%, 250 độ/giây/√%, 0,92 | Trace robot 21/12 (30% → khoảng 400 độ/giây, 33% → 590) và 29/11 (35% → 690, 40% → 828) |
+| `run_left`, `run_right`, `curve_a`, `curve_right` | 27,5%, 27,5%, 264 độ/giây/√%, 0,92 | Trace robot 21/12 (30% → khoảng 400 độ/giây, 33% → 590, tính với 1.152 xung/vòng) và 29/11 (35% → 690, 40% → 828). `curve_a` 250 khớp theo trace đó, 24/12 nhân 1152/1092 thành 264 |
 | `kpw`, `kp_run`, `boost_ki`, `boost_min` | 3 độ/giây mỗi độ, 0,6 %/độ, 0,25 %/(độ × giây), 10% | Mô phỏng `robot` (22/12); hệ số 2 %/độ khi bánh vượt, hay `boost_ki` 2, làm lắc lại |
 | `run_dps`, `kick_rate`, `kick_max` | 60 độ/giây, 30 %/giây, 20% | Mô phỏng |
 | `duty_slew` | 400 %/giây | 22/12, an toàn; mô phỏng gần như không đổi từ 200 tới 10.000 |
@@ -170,7 +170,7 @@ Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô
 | `turn_sync` | 20 độ bánh | 22/12, phải lớn hơn ngưỡng 15 độ của phát hiện bánh bị chặn |
 | `gyro_scale` | 1 | 22/12, chờ đo bằng camera |
 | `stall_ms` | 2.000 ms | Q3 (thời gian tối đa), giống `fix/motion-control` |
-| `turn_ratio` | 2,6 (tự học) | `main_ble.py` QK 2,5 với bánh 80 mm; đổi sang 65 mm và trượt 1,5 lần |
+| `turn_ratio` | 2,74 (tự học) | `main_ble.py` QK 2,5 với bánh 80 mm; đổi sang 65 mm và trượt 1,5 lần ra 2,6 (độ bánh theo 1.152 xung/vòng); 24/12 nhân 1152/1092, số xung mỗi độ robot giữ nguyên |
 | `turn_decel`, `overspeed` | 250 độ/giây², 15 độ/giây | `main_ble.py` (A_HAM, VTH) |
 | `lead` | 0,06 giây (tự học) | `fix/motion-control` `turn_settings(lead=0.06)` |
 | `nudge_*` | 35%, 30 + 15 ms/độ, tối đa 150 ms, 8 xung | `main_ble.py` pha chốt (DMIN 35, XUNG0 30, XUNG_DO 15) |
@@ -186,13 +186,14 @@ for f in vbot.py vbot_mdv2.py vbot_imu.py tools/robot_bench.py; do .venv/bin/mpy
 python3 tools/vbot_link.py bundle > /dev/shm/bundle.py && .venv/bin/mpy-cross -o /dev/shm/bundle.mpy /dev/shm/bundle.py
 ```
 
-**Mô phỏng logic** (`nice -n 10 python3 tests/sim_motion.py`, khoảng 1 giây): giả driver, encoder (1.152 xung/vòng), gyro (nhiễu, lệch 37 LSB) bằng mô hình thô: ma sát nghỉ 31/29%, bánh trái mạnh hơn 10%, quay tại chỗ trượt (2,4 độ bánh mỗi độ robot), quán tính robot. Đồng hồ ảo: thời gian chỉ chạy khi mọi task ngủ, cộng 0,4 ms mỗi lần đọc ghi I2C, nên kết quả lặp lại được, không phụ thuộc tải máy. **26/26 bài đạt** (thêm `t_smooth_low_speed`, `t_slip_is_not_gyro_fault`, `t_heading_hold_drift`, `t_turn_axle_stays` ngày 22/12; 19 bài dưới đây, cộng 3 bài thêm sau review 21/12: `t_repeated_continuous` gọi `move` mỗi 25 ms đi 59,5 cm trong 2 giây so với 59,1 cm khi gọi một lần, `set_wheels` xen kẽ mỗi 50 ms đi 40,8 cm; `t_i2c_write_error` một lần ghi lỗi thì lệnh trả `False`; `t_restart_without_reset`):
+**Mô phỏng logic** (`nice -n 10 python3 tests/sim_motion.py`, khoảng 1 giây): giả driver, encoder (1.092 xung/vòng), gyro (nhiễu, lệch 37 LSB) bằng mô hình thô: ma sát nghỉ 31/29%, bánh trái mạnh hơn 10%, quay tại chỗ trượt (2,4 độ bánh mỗi độ robot), quán tính robot. Đồng hồ ảo: thời gian chỉ chạy khi mọi task ngủ, cộng 0,4 ms mỗi lần đọc ghi I2C, nên kết quả lặp lại được, không phụ thuộc tải máy. **27/27 bài đạt** (24/12) (thêm `t_smooth_low_speed`, `t_slip_is_not_gyro_fault`, `t_heading_hold_drift`, `t_turn_axle_stays` ngày 22/12; 19 bài dưới đây, cộng 3 bài thêm sau review 21/12: `t_repeated_continuous` gọi `move` mỗi 25 ms đi 59,5 cm trong 2 giây so với 59,1 cm khi gọi một lần, `set_wheels` xen kẽ mỗi 50 ms đi 40,8 cm; `t_i2c_write_error` một lần ghi lỗi thì lệnh trả `False`; `t_restart_without_reset`):
 
 | Bài | Kiểm | Kết quả trên mô hình |
 |---|---|---|
 | `t_setup_and_auto_init` | gọi lệnh khi chưa khởi tạo: in nhắc, tự khởi tạo, lệch gyro đúng | đạt |
 | `t_calib_restarts_when_moved` | lắc robot lúc hiệu chỉnh: in nhắc, hiệu chỉnh lại | đạt |
 | `t_forward_30`, `t_backward_20` | đi đúng quãng, nhả động cơ | 30,02 cm |
+| `t_distance_measured_wheel` (24/12) | bánh giả 1.092 xung/vòng, đi 80 cm | 79,9 cm (nếu dùng 1.152 thì 84,3 cm, không đạt) |
 | `t_forward_100_heading_hold` | bánh trái mạnh hơn 10%, giữ hướng | 99,99 cm, lệch ngang 0,01 cm |
 | `t_turns` | phải 90, trái 180, phải 360, trái 90 | 89,4 / -179,0 / 360,6 / -91,5 độ, 1,4 đến 2,6 giây; học `turn_ratio` 2,45 (mô hình 2,4) |
 | `t_turn_speed_100_slows_down` | quay 90 ở tốc độ 100 | 89,4 độ |
@@ -203,7 +204,7 @@ python3 tools/vbot_link.py bundle > /dev/shm/bundle.py && .venv/bin/mpy-cross -o
 | `t_low_speed` | tốc độ 1, 2 trong 4 giây; tốc độ 10 ở pin 80% | bánh đứng lâu nhất 618 ms (tốc độ 1), 360 ms (tốc độ 2); tốc độ 10 lệch 0%. Từ 22/12: 309 ms, 155 ms |
 | `t_smooth_low_speed` (22/12) | mô hình dính rồi trượt (ma sát Stribeck), pin đầy và pin yếu: tốc độ 1, 2 đứng dưới 400 ms (bench dưới 500 ms); tốc độ 50 hướng lắc dưới 1,5 độ | 252/178 ms, 166/80 ms; lắc 0,07 độ (pin yếu 240/217 ms, 166/161 ms, 0,14 độ; 22/12 bản thứ hai, xung 30 ms). Bộ điều khiển cũ (`smooth` 0) không đạt: 732/635 ms |
 | `t_blocked_wheel` | chặn bánh trái khi đi; chặn bánh phải rồi cả hai khi quay | dừng sau 2.289 ms, in lí do |
-| `t_gyro_fault` | `frozen`, `jumpy`, `weak`, không có gyro | chuyển sang encoder, in cảnh báo; quay 94,1 đến 94,7 độ (đích 90), không gyro 97,7 độ |
+| `t_gyro_fault` | `frozen`, `jumpy`, `weak`, không có gyro | chuyển sang encoder, in cảnh báo; quay 96,6 đến 96,8 độ (đích 90), không gyro 103,0 độ (`turn_ratio` mặc định 2,74, mô hình 2,4; 24/12) |
 | `t_clamp_and_abs` | tốc độ -50, 150; cm, độ âm; hướng sai | đạt |
 | `t_readings` | đọc quãng đường, góc, đặt lại; góc không trôi khi đứng yên 3 giây | đạt |
 | `t_square_closes` | vuông 30 cm, 4 lần quay phải 90 | về lệch (0,14; -0,13) cm, hướng 0,5 độ |
@@ -287,7 +288,7 @@ Hiệu chỉnh mặc định ở `results/camera_calib.json` (đổi bằng `--c
 
 Thử không cần webcam, robot: `nice -n 10 uv run -q --with opencv-python-headless --with numpy python3 tests/sim_camera.py` (ảnh mẫu 21/12 trong `tests/data/`).
 
-**Độ mượt** (`nice -n 10 python3 tests/sim_smooth.py [--set tên=giá_trị ...] [--check]`, 22/12): đo bánh đứng lâu nhất, độ dao động tốc độ, số lần duty bật tắt, robot lắc trái phải (`head`, `p2p`), phần trăm bước có duty âm (`neg`), chu kì lắc (`per`), ở tốc độ 1, 2, 5, 10, 20, 50. Mô hình `robot` khớp theo trace robot 21/12: tốc độ = 250 × √(duty − 27,5%), ma sát nghỉ 30,5/30%, khối lượng robot nối hai bánh (0,18 giây khi hai bánh cùng chiều, 0,1 giây khi ngược chiều, 0,1 giây khi một bánh chạy một bánh đứng), duty tới motor trễ 10 ms, dòng motor lên trong 20 ms. Với bộ điều khiển của 080c4c9 nó tái hiện cái lắc ở tốc độ 50: chu kì 330 ms, 15,7 độ (robot 360 ms, 10,4 độ); `smooth` 0: 420 ms, 5,4 độ (robot 500 ms, 4,5 độ). Mô hình lắc nhiều hơn robot, nên bản sửa yên trên mô hình thì còn dư. `robot_low` là `robot` với pin 85%, ma sát nghỉ 33/32,5%. `--trace <file.csv>` tính cùng các số cho trace robot. Các mô hình cũ: `base` (mô hình của `sim_motion.py`), `stick` (thêm ma sát Stribeck: ma sát giảm từ 31/29% lúc đứng xuống 20% khi bánh quay trên khoảng 40 độ/giây, cho ra hiện tượng dính rồi trượt giống robot 21/12), `stick_low` (`stick` với pin 75%, ma sát nghỉ 36/34%). `--set smooth=0` chạy bộ điều khiển cũ để so.
+**Độ mượt** (`nice -n 10 python3 tests/sim_smooth.py [--set tên=giá_trị ...] [--check]`, 22/12): đo bánh đứng lâu nhất, độ dao động tốc độ, số lần duty bật tắt, robot lắc trái phải (`head`, `p2p`), phần trăm bước có duty âm (`neg`), chu kì lắc (`per`), ở tốc độ 1, 2, 5, 10, 20, 50. Mô hình `robot` khớp theo trace robot 21/12: tốc độ = 264 × √(duty − 27,5%) (250 trước 24/12, theo độ bánh 1.152 xung/vòng; các số mô phỏng kể sau đây chạy với 250), ma sát nghỉ 30,5/30%, khối lượng robot nối hai bánh (0,18 giây khi hai bánh cùng chiều, 0,1 giây khi ngược chiều, 0,1 giây khi một bánh chạy một bánh đứng), duty tới motor trễ 10 ms, dòng motor lên trong 20 ms. Với bộ điều khiển của 080c4c9 nó tái hiện cái lắc ở tốc độ 50: chu kì 330 ms, 15,7 độ (robot 360 ms, 10,4 độ); `smooth` 0: 420 ms, 5,4 độ (robot 500 ms, 4,5 độ). Mô hình lắc nhiều hơn robot, nên bản sửa yên trên mô hình thì còn dư. `robot_low` là `robot` với pin 85%, ma sát nghỉ 33/32,5%. `--trace <file.csv>` tính cùng các số cho trace robot. Các mô hình cũ: `base` (mô hình của `sim_motion.py`), `stick` (thêm ma sát Stribeck: ma sát giảm từ 31/29% lúc đứng xuống 20% khi bánh quay trên khoảng 40 độ/giây, cho ra hiện tượng dính rồi trượt giống robot 21/12), `stick_low` (`stick` với pin 75%, ma sát nghỉ 36/34%). `--set smooth=0` chạy bộ điều khiển cũ để so.
 
 ### Lấy log từng lượt (lệnh bench `trace`, 22/12)
 

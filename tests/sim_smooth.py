@@ -37,6 +37,8 @@ SPEEDS = ((1, 5.0), (2, 5.0), (5, 3.0), (10, 3.0), (20, 2.0), (50, 1.5))
 
 def robot_plant(P, low=False):
     # fit to the robot trace 21/12 (results/trace/v2_*.csv, pin 7.3 V): speed = curve * sqrt(duty - 27.5%),
+    # curve 250 / 230 in the degrees of that trace (1152 ticks per revolution), 264 / 243 with the measured 1092;
+    # the ms and deg of the old controller quoted below were simulated with 250 / 230.
     # static friction 30.5/30%, robot mass couples the wheels (0.18 s together, 0.1 s against each other),
     # duty reaches the motor 10 ms late, I2C 1 ms per transfer (loop about 8 ms). Speed 50, 1.5 s, controller of
     # 080c4c9 (smooth 1 with push back): rocks 15.7 deg, period 330 ms (robot 8.6 deg, 360 ms); smooth 0: 5.4 deg,
@@ -46,7 +48,7 @@ def robot_plant(P, low=False):
     P.kinetic = [27.5, 27.5]
     P.stiction = [30.5, 30.0]
     P.stribeck_dps = 40.0
-    P.curve_a = (250.0, 230.0)
+    P.curve_a = (264.0, 243.0)
     P.tau_lin = 0.18
     P.tau_yaw = 0.1
     P.tau_one = 0.1

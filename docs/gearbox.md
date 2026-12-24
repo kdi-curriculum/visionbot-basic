@@ -6,7 +6,7 @@ Viết 21/12/2026 để chốt `TICKS_PER_REV` và `RPM_AT_SPEED_100` trong `vbo
 - **[suy luận]**: tính từ số nguồn hay số đo, chưa ai đo trực tiếp.
 - **[đo]**: đã đo trên robot `ohstem-yolo-uno-ec34` (ngày, cách đo).
 
-Chưa đổi hằng số nào trong `vbot.py`. Đề xuất ở mục 6.
+24/12 đã đổi `TICKS_PER_REV` từ 1152 thành 1092 theo số đo ở mục 2. `RPM_AT_SPEED_100` chưa đổi, đề xuất ở mục 6. Các số đo có ngày trước 24/12 trong file này được tính với 1.152 xung/vòng và giữ nguyên: muốn đổi ra độ bánh hay cm thật thì nhân 1,055 (1152 / 1092).
 
 ## 1. Động cơ là loại nào
 
@@ -30,7 +30,25 @@ Hai số 140 RPM và 240 RPM của SparkFun lấy từ hai lần đo khác nhau 
 
 ### Cách `vbot.py` đang tính
 
-`TICKS_PER_REV = 1152` = 6 xung mỗi kênh mỗi vòng trục động cơ × 48 × 4 cạnh (driver MDV2 đếm cả cạnh lên, cạnh xuống của hai kênh, kiểu X4) [suy luận]. Một xung là 0,3125 độ bánh, 0,177 mm quãng đường với bánh 65 mm.
+`TICKS_PER_REV = 1092` (từ 24/12; trước đó 1152 = 6 × 48 × 4). Một xung là 0,330 độ bánh, 0,187 mm quãng đường với bánh 65 mm.
+
+### Đo 24/12: 1.092 xung mỗi vòng
+
+Robot kê bánh, đánh dấu vạch trên bánh, quay bằng khối "quay bánh … vòng" ở tốc độ 30 với `TICKS_PER_REV = 1152`, đọc số xung in ra và đo góc vạch dư (bánh trái, chiều tới):
+
+| Lệnh | Xung đếm được | Vạch dư so với số vòng lệnh | Xung mỗi vòng | Loại |
+|---|---|---|---|---|
+| 5 vòng | 5778 | khoảng 103° | 1.093 | [đo] |
+| 10 vòng | 11542 | khoảng 205 đến 208° | 1.091 đến 1.092 | [đo] |
+
+Kiểm lại với một số gần đó, `TICKS_PER_REV = 1089`:
+
+- 10 vòng: bánh trái thiếu khoảng 7°, bánh phải thiếu khoảng 8° (đo góc từ ảnh, sai số cỡ 5°) [đo]. Hai bánh dùng chung một số.
+- Đi thẳng tới 80 cm trên sàn gạch: bánh dừng gần đúng đường ron kế tiếp (nhìn qua ảnh) [đo].
+
+Chốt **1.092** (số đo cho khoảng 1.090 đến 1.095). Số này ứng với tỉ số truyền 45,5: 6 × 45,5 × 4 (driver MDV2 đếm cả cạnh lên, cạnh xuống của hai kênh, kiểu X4). **Tỉ số 45,5 và 6 xung mỗi kênh là suy luận từ số đo, chưa ai đếm răng hộp số** [suy luận]. Mọi lượt đo ở tốc độ 30, trên một robot; robot khác chưa đo.
+
+Vì số cũ lớn hơn số đo 5,5%, trước 24/12 bánh quay dư khoảng 5,5% so với số vòng hay số cm đã lệnh, và `distance()` báo thiếu chừng ấy [suy luận]. Sau khi đổi, cùng một số tốc độ (ví dụ 50) bánh chạy chậm hơn trước khoảng 5%, đúng với thang 100 = 200 RPM.
 
 ### 585 xung từ đâu
 
@@ -39,9 +57,9 @@ Có hai cách giải thích, cách thứ hai khớp đúng số:
 1. 6 × 48 × 2 = 576 (đếm hai cạnh của một kênh, hay cạnh lên của hai kênh). Cách này lệch 585 khoảng 1,5% [suy luận].
 2. **12 × 48,75 = 585.** Thư viện XRP của SparkFun (`XRPLib/encoder.py`) tính tỉ số truyền từ số răng 30/14 × 28/16 × 36/9 × 26/8 = 48,75 và lấy 12 xung X4 mỗi vòng trục động cơ. Tài liệu WPILib về robot XRP cũng ghi 12 CPR và 585 xung mỗi vòng bánh [nguồn]. Trang sản phẩm SparkFun (cặp động cơ đỏ) có giới thiệu dòng XRP, nên 585 nhiều khả năng là số của động cơ XRP: 3 xung mỗi kênh mỗi vòng (đĩa nam châm 6 cực, tức "6 for 1 round" là 6 cực), tỉ số thật 48,75 [suy luận].
 
-Vậy tỉ số "1:48" của hộp số TT là danh nghĩa. Ít nhất một mẫu TT có số răng cho 48,75. Một người dùng trên diễn đàn SparkFun tự tháo DG01D-E và báo 1:45 với 3 nam châm; đây là nguồn chưa kiểm, chỉ ghi lại [nguồn, độ tin thấp].
+Vậy tỉ số "1:48" của hộp số TT là danh nghĩa (robot của mình ra khoảng 45,5, xem trên). Ít nhất một mẫu TT có số răng cho 48,75. Một người dùng trên diễn đàn SparkFun tự tháo DG01D-E và báo 1:45 với 3 nam châm; đây là nguồn chưa kiểm, chỉ ghi lại [nguồn, độ tin thấp].
 
-### Robot của mình đếm bao nhiêu
+### Số đo trước 24/12 (tính với 1.152)
 
 Nếu động cơ OhStem giống XRP (12 xung X4 mỗi vòng động cơ), driver sẽ chỉ đếm 585 xung mỗi vòng bánh. Khi đó `vbot.py` (chia 1152) báo quãng đường bằng một nửa quãng thật. Số đo cho thấy không phải vậy:
 
@@ -56,11 +74,9 @@ Nếu động cơ OhStem giống XRP (12 xung X4 mỗi vòng động cơ), drive
 | 21/12, tốc độ 10 trong 3 giây | 21,0 cm | 23,6 cm (camera) | 1,12 | [đo] |
 | 21/12, tốc độ 50 trong 1,5 giây (hướng 45 độ) | 47,0 cm | 51,0 cm (camera) | 1,09 | [đo] |
 
-Kết luận: driver đếm khoảng 1.152 xung mỗi vòng bánh, sai không quá vài phần trăm (576 hay 585 bị loại vì lệch gấp đôi) [suy luận từ số đo]. Số liệu chưa tách được 1.152 (48 đúng) với 1.170 (6 × 48,75 × 4, lệch 1,6%), vì camera hiện sai cỡ ±3% (mục 5). Các lần tiến từ tốc độ 10 trở lên cho quãng camera dài hơn encoder 9 đến 12%; mục 5 phân tích.
+Kết luận lúc 21/12: driver đếm cỡ 1.100 đến 1.200 xung mỗi vòng bánh (576 hay 585 bị loại vì lệch gấp đôi) [suy luận từ số đo]. Camera sai cỡ ±3% (mục 5) và chênh giữa tiến với lùi nên chưa tách được các số gần nhau; phép đo 24/12 ở trên tách được.
 
-Từ 24/12 có khối "quay bánh … vòng" làm phép đo này không cần quay tay (chưa chạy trên robot): kê bánh, đánh dấu vạch, cho quay 10 vòng tới. Vạch về đúng chỗ (vài độ) là 1.152; còn thiếu khoảng 55 độ là 1.170.
-
-**Cần đo trên robot (5 phút, không cần sàn):** nhấc robot lên, đánh dấu một điểm trên lốp mỗi bánh. Gửi `reset`, quay tay cả hai bánh tiến đúng 10 vòng, gửi `read`. `dist` ra 204,2 cm nếu 1.152 xung/vòng, 207,4 cm nếu 1.170, 102 cm nếu 576.
+Theo 1.092 thì quãng encoder trong bảng dài thêm 5,5%, tỉ số thật/encoder nhân 0,948 (ví dụ lùi 1,03 thành 0,98, tiến 1,12 thành 1,06).
 
 ## 3. RPM không tải theo điện áp
 
@@ -100,27 +116,31 @@ Trên sàn phẳng, lúc chạy đều, mô-men cần rất nhỏ so với mô-m
 | 21/12, pin 7,5 V | tốc độ 50 (100 RPM, 600 độ/giây), 1,5 giây | 594 và 608 độ/giây, lệch -1,0% và +1,4% | [đo] |
 | 21/12, pin 7,5 V | tốc độ 100 (200 RPM, 1.200 độ/giây), 1 giây, hai lượt | 759 đến 792 độ/giây, lệch -34 đến -37% | [đo] |
 
+Độ/giây của các lượt 21/12 tính với 1.152 xung/vòng; độ bánh thật lớn hơn 5,5%, cột phần trăm lệch không đổi.
+
 **Số tốc độ 100 trên không cho biết động cơ có đạt 200 RPM hay không.** Tham chiếu tăng tốc 1.200 độ/giây², nên mất đúng 1 giây mới lên 1.200 độ/giây. `robot_bench.py` tính tốc độ trung bình từ 300 ms tới hết lệnh. Nếu bánh bám đúng tham chiếu, trung bình đó đã chỉ khoảng (360 + 1.200) / 2 = 780 độ/giây, khớp 759 đến 792 [suy luận]. Muốn đo tốc tối đa, phần chạy đều phải dài hơn phần tăng tốc (mục 6).
 
 Số 29/11 gợi ý động cơ mạnh hơn số SparkFun: 40% duty của khoảng 7,5 V là 3 V trung bình mà đã 138 RPM và còn tăng, tức từ 46 RPM mỗi volt trở lên. Ở 100% duty, tốc không tải có thể từ 300 RPM trở lên [suy luận, độ tin thấp: điều khiển PWM không tuyến tính hẳn với duty, và số đó là lúc còn đang tăng tốc].
 
 ## 4. Đổi ra cm/giây
 
-Bánh 65 mm [đo, thước]: 1 RPM = 0,340 cm/giây; 1 RPM = 6 độ bánh/giây = 19,2 xung/giây (1.152 xung/vòng).
+Bánh 65 mm [đo, thước]: 1 RPM = 0,340 cm/giây; 1 RPM = 6 độ bánh/giây = 18,2 xung/giây (1.092 xung/vòng).
 
 | RPM | cm/giây | độ bánh/giây | xung/giây | Ghi chú |
 |---|---|---|---|---|
-| 2 | 0,68 | 12 | 38 | tốc độ 1 khi 100 = 200 RPM |
-| 20 | 6,8 | 120 | 384 | tốc độ 10 |
-| 100 | 34,0 | 600 | 1.920 | tốc độ 50 |
-| 140 | 47,6 | 840 | 2.688 | |
-| 180 | 61,3 | 1.080 | 3.456 | đề xuất tạm (mục 6) |
-| 200 | 68,1 | 1.200 | 3.840 | `RPM_AT_SPEED_100` hiện tại |
-| 240 | 81,7 | 1.440 | 4.608 | |
+| 2 | 0,68 | 12 | 36 | tốc độ 1 khi 100 = 200 RPM |
+| 20 | 6,8 | 120 | 364 | tốc độ 10 |
+| 100 | 34,0 | 600 | 1.820 | tốc độ 50 |
+| 140 | 47,6 | 840 | 2.548 | |
+| 180 | 61,3 | 1.080 | 3.276 | đề xuất tạm (mục 6) |
+| 200 | 68,1 | 1.200 | 3.640 | `RPM_AT_SPEED_100` hiện tại |
+| 240 | 81,7 | 1.440 | 4.368 | |
 
-Ở 200 RPM bánh, trục động cơ quay 9.600 RPM, mỗi kênh Hall 960 Hz (6 xung mỗi vòng) [suy luận]. Datasheet cho thấy kênh Hall chạy sạch ở 899 Hz. Nếu 6 xung mỗi kênh thì 899 Hz ứng với 187 RPM bánh, nằm giữa 140 (4,5 V) và 240 (6 V); nếu 3 xung (giống XRP) thì 375 RPM, cần khoảng 9 V. Datasheet không ghi điện áp lúc chụp, nên ảnh này không phân định được [suy luận].
+Ở 200 RPM bánh, trục động cơ quay 9.100 RPM (tỉ số 45,5), mỗi kênh Hall 910 Hz (6 xung mỗi vòng) [suy luận]. Datasheet cho thấy kênh Hall chạy sạch ở 899 Hz. Nếu 6 xung mỗi kênh thì 899 Hz ứng với 198 RPM bánh, nằm giữa 140 (4,5 V) và 240 (6 V); nếu 3 xung (giống XRP) thì 395 RPM, cần khoảng 10 V. Datasheet không ghi điện áp lúc chụp, nên ảnh này không phân định được [suy luận].
 
 ## 5. Quãng camera dài hơn encoder khi tiến
+
+Số trong mục này tính với 1.152 xung/vòng. Với 1.092 thì chênh khi tiến còn khoảng 3 đến 6% (thay vì 9 đến 12%), còn khác biệt giữa tiến và lùi vẫn như cũ.
 
 Tối 21/12, tốc độ 10 trong 3 giây: encoder 21,0 cm (bánh 373 và 369 độ), camera 23,6 cm. Tiến 20 cm tốc độ 30 cũng lệch như vậy (19,8 so với 22,1). Đã kiểm từng chỗ có thể sai trong cách camera tính (`tools/camera.py`, chạy lại trên ảnh gốc của lượt đó):
 
