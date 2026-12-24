@@ -143,6 +143,7 @@ MicroPython v1.22.2 ...
 | `t_stop_gripper` | Ctrl-C khi càng đang mở: M3 tắt, càng đứng yên |
 | `t_stop_gripper_each_port` | Như trên với càng ở M1, M2, M3, M4: tắt đúng cổng, cổng về M3 |
 | `t_next_program_uses_m3` | Chương trình có khối khởi tạo càng (M1, trước hay sau khởi tạo robot), rồi chạy chương trình không có khối trên cùng đối tượng `robot`: càng ở M3 |
+| `t_stop_gripper_half_way_forgets_state` | Càng đang đóng, Dừng khi mở dở, chạy lại "đóng": đóng hẳn, không chỉ siết một nhịp |
 | `t_stop_firmware_lets_interrupt_through` | `run_loop` gốc không bắt Ctrl-C: vẫn tắt, `KeyboardInterrupt` vẫn ra ngoài |
 | `t_second_ctrl_c_during_stop` | Ctrl-C thứ hai lọt vào lúc dừng: dừng lại lần nữa |
 | `t_stop_before_setup`, `t_program_end_stops_motors`, `t_stop_all_still_works`, `t_guard_installed` | Dừng lúc đang khởi tạo; chương trình lỗi giữa chừng; `stop_all()` của `vbot`; bọc đúng một lần |

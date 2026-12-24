@@ -1401,7 +1401,9 @@ class VisionBot:
                 return False
         duty = int(s * p['grip_duty'])
         t0 = _ms()
-        if self.grip_state == action:
+        same = self.grip_state == action
+        self.grip_state = None  # unknown until done: the app's Stop (Ctrl-C) or an error may end the run half way
+        if same:
             why = await self._grip_run(gen, duty, p['grip_nudge_ms'], False)
             why = 'nudge' if why == 'time' else why
         elif self._imu is None:

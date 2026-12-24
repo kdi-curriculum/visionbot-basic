@@ -29,7 +29,7 @@ function check(cond, msg) {
 const Blockly = require(MOD);
 const py = require(MOD + '/python');
 global.Blockly = Blockly;
-Blockly.Python = py.pythonGenerator;
+Blockly.Python = py.pythonGenerator || py;   // Blockly 8 (the app runs 8.0.1) exports the generator itself
 const version = Blockly.VERSION || JSON.parse(fs.readFileSync(path.join(path.dirname(require.resolve(MOD)), 'package.json'), 'utf8')).version;
 console.log('Blockly ' + version);
 
