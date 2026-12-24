@@ -28,6 +28,8 @@ Blockly.Msg.VBOT_ANGLE_TOOLTIP = "Số độ robot đã quay tính từ lúc kh�
 Blockly.Msg.VBOT_RESET = "%1 đặt lại quãng đường và góc về 0";
 Blockly.Msg.VBOT_RESET_TOOLTIP = "Đưa quãng đường đã đi và góc quay của robot về 0.";
 
+Blockly.Msg.VBOT_SETUP_GRIPPER = "%1 khởi tạo càng ở cổng %2";
+Blockly.Msg.VBOT_SETUP_GRIPPER_TOOLTIP = "Chọn cổng cắm động cơ càng; không có khối này thì càng ở cổng M3.";
 Blockly.Msg.VBOT_OPEN = "mở";
 Blockly.Msg.VBOT_CLOSE = "đóng";
 Blockly.Msg.VBOT_GRIPPER = "%1 %2 càng";

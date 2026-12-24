@@ -120,12 +120,14 @@ def press_stop_after(loop, r, method, after_ms, at):
     setattr(r, method, wrapped)
 
 
-def run_program(src, method, after_ms=1000):
+def run_program(src, method, after_ms=1000, grip_port=None):
     # run `src` like the app's Run button, press Stop, play boot.py's stop_all(); returns (robot, printed, t_stop)
     loop = S.VirtualLoop()
     asyncio.set_event_loop(loop)
     r = S.new_robot()
     vbot.robot = r
+    if grip_port:
+        S.PLANT.grip_port = grip_port
     at = []
     press_stop_after(loop, r, method, after_ms, at)
     out = io.StringIO()
@@ -219,13 +221,70 @@ def t_stop_gripper():
     r, out, t_stop, err, loop = run_program(PROGRAM_GRIPPER, 'gripper', 800)
     try:
         assert 'App stopped' in out, out
-        assert S.PLANT.grip_u == 0, 'gripper M4 still on after Stop: %s' % S.PLANT.grip_u
+        assert S.PLANT.grip_u == 0, 'gripper still on after Stop: %s' % S.PLANT.grip_u
         pos = S.PLANT.grip_pos
         coast(2.0)
         assert S.PLANT.grip_pos == pos, 'gripper moved after Stop'
-        return 'Ctrl-C ở %d ms khi càng đang mở (vị trí %.2f): M4 tắt' % (t_stop, pos)
+        return 'Ctrl-C ở %d ms khi càng đang mở (vị trí %.2f): M3 tắt' % (t_stop, pos)
     finally:
         cleanup(loop)
+
+
+PORT_NAMES = ('M1', 'M2', 'M3', 'M4')
+
+
+def t_stop_gripper_each_port():
+    for name in PORT_NAMES:
+        port = getattr(vbot, name)
+        src = PROGRAM_GRIPPER.replace("  await robot.gripper", "  robot.setup_gripper(%s)\n  await robot.gripper" % name)
+        r, out, t_stop, err, loop = run_program(src, 'gripper', 800, grip_port=port)
+        try:
+            assert 'App stopped' in out and err is None, (out, err)
+            assert not any(S.PLANT.out.values()), '%s still on after Stop: %s' % (name, S.PLANT.out)
+            pos = S.PLANT.grip_pos
+            assert pos > 0, 'the gripper never ran on %s' % name
+            coast(2.0)
+            assert S.PLANT.grip_pos == pos, 'gripper moved after Stop'
+            assert r.grip_port == vbot.M3, 'port kept for the next program: %s' % r.grip_port
+        finally:
+            cleanup(loop)
+    return 'Ctrl-C khi càng đang mở ở M1, M2, M3, M4: tắt đúng cổng, cổng về M3'
+
+
+def run_to_end(src, r):
+    # one program on the robot object a previous program left (the app did not reset the board)
+    loop = S.VirtualLoop()
+    asyncio.set_event_loop(loop)
+    vbot.robot = r
+    seen = []
+    orig = S.FakeDriver.set_motors
+
+    def spy(self, mask, speed):
+        if speed and mask < 16:
+            seen.append(mask)
+        return orig(self, mask, speed)
+    S.FakeDriver.set_motors = spy
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            exec(compile(src, 'program.py', 'exec'), {'__name__': '__main__'})
+    finally:
+        S.FakeDriver.set_motors = orig
+        cleanup(loop)
+    return seen
+
+
+def t_next_program_uses_m3():
+    head = "from vbot import *\nfrom yolo_uno import *\n\nasync def main():\n"
+    tail = "  await robot.gripper('open')\n\nrun_loop(main())\n"
+    block, setup = "  robot.setup_gripper(M1)\n", "  await robot.setup(E1, E2)\n"
+    r = S.new_robot()
+    for first in (head + block + setup + tail, head + setup + block + tail):   # both block orders
+        S.PLANT.grip_port = vbot.M1
+        assert run_to_end(first, r) == [vbot.M1], 'gripper block ignored'
+        S.PLANT.grip_port = vbot.M3
+        assert run_to_end(head + setup + tail, r) == [vbot.M3], 'the next program kept M1'
+        assert run_to_end(head + tail, r) == [vbot.M3]
+    return 'chạy lại chương trình không có khối khởi tạo càng: càng ở M3'
 
 
 def t_stop_firmware_lets_interrupt_through():
@@ -317,7 +376,7 @@ def t_stop_all_still_works():
 
 
 TESTS = [t_guard_installed, t_reproduce_incident, t_stop_wheels, t_stop_wheels_yolo_import_first, t_stop_gripper,
-         t_stop_firmware_lets_interrupt_through, t_second_ctrl_c_during_stop, t_stop_before_setup,
+         t_stop_gripper_each_port, t_next_program_uses_m3, t_stop_firmware_lets_interrupt_through, t_second_ctrl_c_during_stop, t_stop_before_setup,
          t_program_end_stops_motors, t_stop_all_still_works]
 
 

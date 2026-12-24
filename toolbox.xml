@@ -28,6 +28,7 @@
     <block type="vbot_reset"></block>
     <sep gap="30"></sep>
     <label text="Càng kẹp" web-class="blockLabelStyle"></label>
+    <block type="vbot_setup_gripper"></block>
     <block type="vbot_gripper"></block>
     <sep gap="30"></sep>
     <label text="Line 5 mắt" web-class="blockLabelStyle"></label>

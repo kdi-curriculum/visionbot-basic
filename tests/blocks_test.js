@@ -76,13 +76,15 @@ load('definition.js');
 const toolbox = fs.readFileSync(path.join(ROOT, 'toolbox.xml'), 'utf8');
 const types = [...toolbox.matchAll(/<block type="([a-z_0-9]+)"/g)].map((m) => m[1]);
 const defined = Object.keys(Blockly.Blocks).filter((t) => t.startsWith('vbot_'));
-check(types.length === 18 && new Set(types).size === 18, 'toolbox has 18 different blocks (' + types.length + ')');
+check(types.length === 19 && new Set(types).size === 19, 'toolbox has 19 different blocks (' + types.length + ')');
 check(defined.every((t) => types.includes(t)) && types.every((t) => defined.includes(t)),
   'toolbox lists exactly the defined vbot_ blocks');
 const labels = [...toolbox.matchAll(/<label text="([^"]+)"/g)].map((m) => m[1]);
 check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu']),
   'toolbox labels: ' + labels.join(', '));
 check(types[0] === 'vbot_setup', 'setup block is first');
+check(/<label text="Càng kẹp"[^>]*><\/label>\s*<block type="vbot_setup_gripper">/.test(toolbox),
+  'gripper setup block is first under "Càng kẹp"');
 
 const ws0 = new Blockly.Workspace();
 let built = 0;
@@ -96,7 +98,7 @@ for (const m of toolbox.matchAll(/<block type="([a-z_0-9]+)">?[\s\S]*?<\/block>/
     problems.push(m[1] + ': ' + e.message);
   }
 }
-check(built === 18 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
+check(built === 19 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
 const tips = [];
 for (const b of ws0.getTopBlocks(false)) {
   if (!b.type.startsWith('vbot_')) continue;
@@ -106,6 +108,18 @@ for (const b of ws0.getTopBlocks(false)) {
   if (!icon || !(icon instanceof Blockly.FieldImage)) tips.push(b.type + ' (no icon first)');
 }
 check(tips.length === 0, 'every block starts with an icon and has a one-line tooltip ' + tips.join(', '));
+
+const gripperSetup = new Blockly.Workspace().newBlock('vbot_setup_gripper');
+const ports = gripperSetup.getField('PORT').getOptions().map((o) => o[1]);
+check(gripperSetup.getFieldValue('PORT') === 'M3' && ports.join() === 'M1,M2,M3,M4',
+  'gripper setup: ports M1..M4, M3 preselected (' + gripperSetup.getFieldValue('PORT') + ' of ' + ports + ')');
+const portCode = ports.map((p) => {
+  gripperSetup.setFieldValue(p, 'PORT');
+  Blockly.Python.init(gripperSetup.workspace);
+  return Blockly.Python.blockToCode(gripperSetup);
+});
+check(portCode.join('') === ports.map((p) => 'robot.setup_gripper(' + p + ')\n').join(''),
+  'gripper setup generates one call per port: ' + portCode.join('').trim().split('\n').join(' / '));
 
 // ---------------------------------------------------------------- sample program
 
@@ -128,6 +142,7 @@ const program = chain([
   st('vbot_stop'),
   printSt('<block type="vbot_distance"></block>'),
   printSt('<block type="vbot_angle"></block>'),
+  st('vbot_setup_gripper', '<field name="PORT">M2</field>'),
   st('vbot_gripper', '<field name="ACTION">open</field>'),
   st('vbot_gripper', '<field name="ACTION">close</field>'),
   `<block type="variables_set"><field name="VAR">learned</field><value name="VALUE"><block type="vbot_color_read"></block></value>%NEXT%</block>`,
@@ -151,13 +166,14 @@ const program = chain([
 const ws = new Blockly.Workspace();
 Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + program + '</xml>'), ws);
 const usedTypes = new Set(ws.getAllBlocks(false).map((b) => b.type).filter((t) => t.startsWith('vbot_')));
-check(usedTypes.size === 18, 'sample program uses all 18 blocks (' + usedTypes.size + ')');
+check(usedTypes.size === 19, 'sample program uses all 19 blocks (' + usedTypes.size + ')');
 const code = Blockly.Python.workspaceToCode(ws);
 const expect = [
   'from vbot import *', 'await robot.setup(E1, E2)', 'robot.reset_distance_angle()',
   "await robot.move_distance('forward', 30, 50)", "await robot.turn_angle('right', 90, 50)",
   "await robot.move_time('left', 1, 50)", "await robot.move('forward', 40)", 'await robot.set_wheels(30, -30)',
-  'await robot.stop()', 'print(robot.distance())', 'print(robot.angle())', "await robot.gripper('open')",
+  'await robot.stop()', 'print(robot.distance())', 'print(robot.angle())', 'robot.setup_gripper(M2)',
+  "await robot.gripper('open')",
   "await robot.gripper('close')", 'learned = robot.color()', 'if robot.is_color(learned):', "if robot.is_color('red'):",
   'if robot.line_match(0, 1, 1, 0, 0) and robot.sonar_cm() < 30:', 'print(robot.line_read(3))', 'print(robot.sonar_cm())',
 ];
