@@ -169,6 +169,47 @@ async def t_setup_after_stop_during_setup(out):
     half.close()
 
 
+async def t_old_program_wakes_up_after_stop(out):
+    # Stop during setup(), then run again without a reset: asyncio still holds the old program. It must end inside its
+    # setup(), not finish it next to the new one and drive the wheels (seen on MicroPython 1.22.2, unix port).
+    for after in (20, 500):    # waiting for the motor driver, calibrating
+        r = S.new_robot()
+        if after == 20:
+            md_off(200)
+        drove = []
+
+        async def old_program():
+            await r.setup()
+            drove.append(ms())
+            await r.set_wheels(20, 20)
+
+        old = asyncio.ensure_future(old_program())
+        await asyncio.sleep_ms(after)
+        r.stop_now()
+        new = asyncio.ensure_future(r.setup())
+        while not new.done():
+            assert not r._ready, 'ready while the new setup() still runs'
+            await asyncio.sleep_ms(5)
+        await asyncio.sleep_ms(1500)
+        assert new.exception() is None and r._ready and r._gyro_ok and not r._setting_up, out.text()
+        assert old.cancelled() and not drove, (after, old, drove)
+        assert r._md is not None and S.PLANT.u[0] == 0 and S.PLANT.u[1] == 0, S.PLANT.u
+
+
+async def t_stop_after_failed_setup(out):
+    # the driver bus is gone during a second setup() while the wheels turn; it comes back: stop() must still stop them
+    r = S.new_robot()
+    await r.setup()
+    await r.set_wheels(30, 30)
+    await asyncio.sleep_ms(500)
+    md_off()
+    await setup_fails(r)
+    md_off(0)
+    assert S.PLANT.u[0] != 0       # the driver kept its last command
+    await r.stop()
+    assert S.PLANT.u[0] == 0 and S.PLANT.u[1] == 0, S.PLANT.u
+
+
 async def t_driver_lost_in_encoder_turn(out):
     r = S.new_robot()
     await r.setup()
@@ -221,7 +262,7 @@ async def t_battery_unreadable(out):
 TESTS = [t_imu_asleep_before_second_setup, t_imu_resets_during_setup, t_imu_answers_late, t_imu_stuck_for_good,
          t_driver_answers_late, t_driver_missing, t_driver_lost_before_second_setup,
          t_command_and_gripper_without_setup, t_two_tasks_and_setup_fails, t_setup_after_stop_during_setup,
-         t_driver_lost_in_encoder_turn, t_battery_warning, t_battery_unreadable]
+         t_old_program_wakes_up_after_stop, t_stop_after_failed_setup, t_driver_lost_in_encoder_turn, t_battery_warning, t_battery_unreadable]
 
 
 async def run_all(names):

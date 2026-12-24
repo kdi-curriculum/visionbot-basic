@@ -172,7 +172,8 @@ class VisionBot:
         self.left = None
         self.right = None
         self._ready = False
-        self._setting_up = False
+        self._setting_up = 0       # number of the setup() now running, 0: none
+        self._setup_n = 0
         self._bg = None
         self._bg_beat = 0
         self._gen = 0              # command generation: a new command or stop() bumps it, older loops exit
@@ -223,7 +224,8 @@ class VisionBot:
             raise ValueError('VisionBot: bánh trái và bánh phải phải ở hai cổng khác nhau')
         while self._setting_up:
             await asyncio.sleep_ms(20)
-        self._setting_up = True
+        self._setup_n += 1
+        me = self._setting_up = self._setup_n
         try:
             self._gen += 1
             # left over from the last run (program started again without a reset): not ready, and the background
@@ -234,11 +236,14 @@ class VisionBot:
             self.left = _Wheel(left, 1, self.p['dead_left'])
             self.right = _Wheel(right, -1, self.p['dead_right'])
             await self._connect_driver()
+            self._setup_alive(me)
             self._enc_prev = None
             self._odo0 = [self.left.pos, self.right.pos]
             self._check_battery()
             await self._wake_imu()
+            self._setup_alive(me)
             await self._calibrate()
+            self._setup_alive(me)
             self._heading = 0.0
             self._goal = 0.0
             self._moving = False
@@ -248,7 +253,14 @@ class VisionBot:
                 self._bg = asyncio.create_task(self._imu_loop())
             self._ready = True
         finally:
-            self._setting_up = False
+            if self._setting_up == me:
+                self._setting_up = 0
+
+    def _setup_alive(self, me):
+        # After Ctrl-C asyncio keeps the unfinished tasks: at the next run (no reset) the old program wakes up inside
+        # its setup(). End it there, or it would finish next to the new setup() and then drive the wheels.
+        if self._setting_up != me:
+            raise asyncio.CancelledError
 
     def _no_driver(self, err):
         # end the program with a message the pupil can act on, instead of a raw OSError
@@ -1323,6 +1335,11 @@ class VisionBot:
         # brake now, then release (no holding); cuts any running command, also from another task.
         if not self._ready:
             self._gen += 1  # still cuts a running gripper command (it stops M4 itself)
+            if self._md is not None:
+                try:
+                    self._md.stop(_BOTH)   # a setup() that failed may have left the wheels on their last duty
+                except OSError:
+                    pass
             return
         gen = self._claim()
         self._goal = None
@@ -1332,7 +1349,7 @@ class VisionBot:
         # synchronous emergency stop (app stop button, see stop_all()): all motors off, every command cut
         self._gen += 1
         self._moving = False
-        self._setting_up = False   # Ctrl-C inside setup() leaves its task unfinished, the next run must not wait for it
+        self._setting_up = 0   # Ctrl-C inside setup() leaves its task unfinished: the next run must not wait for it
         self._goal = None
         if self._md is not None:
             self._m4_off()
