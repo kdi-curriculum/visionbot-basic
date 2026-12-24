@@ -58,6 +58,8 @@ Nếu động cơ OhStem giống XRP (12 xung X4 mỗi vòng động cơ), drive
 
 Kết luận: driver đếm khoảng 1.152 xung mỗi vòng bánh, sai không quá vài phần trăm (576 hay 585 bị loại vì lệch gấp đôi) [suy luận từ số đo]. Số liệu chưa tách được 1.152 (48 đúng) với 1.170 (6 × 48,75 × 4, lệch 1,6%), vì camera hiện sai cỡ ±3% (mục 5). Các lần tiến từ tốc độ 10 trở lên cho quãng camera dài hơn encoder 9 đến 12%; mục 5 phân tích.
 
+Từ 24/12 có khối "quay bánh … vòng" làm phép đo này không cần quay tay (chưa chạy trên robot): kê bánh, đánh dấu vạch, cho quay 10 vòng tới. Vạch về đúng chỗ (vài độ) là 1.152; còn thiếu khoảng 55 độ là 1.170.
+
 **Cần đo trên robot (5 phút, không cần sàn):** nhấc robot lên, đánh dấu một điểm trên lốp mỗi bánh. Gửi `reset`, quay tay cả hai bánh tiến đúng 10 vòng, gửi `read`. `dist` ra 204,2 cm nếu 1.152 xung/vòng, 207,4 cm nếu 1.170, 102 cm nếu 576.
 
 ## 3. RPM không tải theo điện áp

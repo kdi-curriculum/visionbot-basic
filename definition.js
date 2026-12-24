@@ -328,6 +328,29 @@ vbotPython("vbot_color_is_builtin", function (block) {
   return ["robot.is_color('" + block.getFieldValue("COLOR") + "')", VBOT_ORDER_CALL];
 });
 
+// ---------------------------------------------------------------- debug (robot lifted off the table)
+
+vbotStatement("vbot_turn_wheel", "VBOT_TURN_WHEEL", function () {
+  return [vbotIcon("robot"),
+          vbotDropdown("WHEEL", [["VBOT_LEFT", "left"], ["VBOT_RIGHT", "right"], ["VBOT_BOTH", "both"]]),
+          vbotDropdown("DIR", VBOT_DIR_STRAIGHT), vbotNumber("REVS"), vbotNumber("SPEED")];
+}, "VBOT_TURN_WHEEL_TOOLTIP");
+
+vbotPython("vbot_turn_wheel", function (block) {
+  vbotImport();
+  return "await robot.turn_wheel('" + block.getFieldValue("WHEEL") + "', '" + block.getFieldValue("DIR") + "', " +
+    vbotValue(block, "REVS", "0") + ", " + vbotValue(block, "SPEED", "30") + ")\n";
+});
+
+vbotOutput("vbot_battery", "VBOT_BATTERY", function () {
+  return [vbotIcon("robot")];
+}, "Number", "VBOT_BATTERY_TOOLTIP");
+
+vbotPython("vbot_battery", function (block) {
+  vbotImport();
+  return ["robot.battery()", VBOT_ORDER_CALL];
+});
+
 // ---------------------------------------------------------------- loops yield to the robot tasks
 
 // The whole program runs on one asyncio loop. A "repeat while / until" loop whose body has no await (e.g.

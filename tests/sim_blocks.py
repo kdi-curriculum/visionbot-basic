@@ -66,6 +66,11 @@ def main():
     for w in want:
         if w not in lines:
             errs.append('missing print %r' % w)
+    # the program ends with the debug blocks: turn both wheels back half a turn, print the battery
+    spin = [l for l in lines if l.startswith('VisionBot: bánh') and 'quay 0.50 vòng' in l]
+    if len(spin) != 2 or lines[-1] != '7.8':
+        errs.append('turn_wheel() / battery() printed %r' % lines[-3:])
+    lines = lines[:-3]
     if lines[-3] != '1' or abs(float(lines[-2]) - 20) > 1.5:
         errs.append('line_read(3) / sonar_cm() printed %r' % lines[-3:-1])
     back = float(lines[-1])

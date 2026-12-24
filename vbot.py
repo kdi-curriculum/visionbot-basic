@@ -12,6 +12,8 @@
 #   await robot.set_wheels(30, -30)                 # returns at once
 #   await robot.stop()                              # brake, then release; cuts any running command
 #   robot.distance(), robot.angle(), robot.reset_distance_angle()
+#   await robot.turn_wheel('left', 'forward', 10, 30)  # debug, wheels off the table; waits until done
+#   robot.battery()                                 # volts, -1 when the motor driver does not answer
 #   robot.setup_gripper(M3)                         # gripper motor port M1..M4, M3 when not called
 #   await robot.gripper('open')                     # 'open' | 'close', waits until done (step 2)
 #   robot.line_match(0, 1, 1, 0, 0), robot.line_read(3), robot.sonar_cm(), robot.color(), robot.is_color('red')
@@ -53,6 +55,16 @@ _NO_DRIVER = 'không thấy mạch động cơ'
 # or unplugged and only USB powers the board.
 _LOW_BATTERY_V = 6.5
 _NO_BATTERY_V = 3.0
+
+# turn_wheel() (debug): holding a wheel on a still reference swings it +-15 deg, so a wheel is braked the moment it
+# reaches its mark, after creeping there: the reference slows to v_min _MARK_CREEP_DEG before the mark and then
+# runs on past it (at most _MARK_PAST_DEG), so a wheel that stops short is still pushed, or reported as blocked.
+_MARK_CREEP_DEG = 45.0
+_MARK_PAST_DEG = 60.0
+# A call within this many wheel degrees of where the last one had to end starts from that point, so repeated calls
+# do not add up their errors. A wheel moved further (by hand, by another command) starts from where it stands.
+_MARK_CHAIN_DEG = 6.0
+_MARK_TOL_DEG = 5.0        # further than this from the wanted angle after stopping: 'inexact'
 
 _DIRS = {'forward': 1, 'backward': -1, 'left': -1, 'right': 1}
 
@@ -212,6 +224,10 @@ class VisionBot:
         self._raw = [0, 0]
         self._odo0 = [0.0, 0.0]
         self._enc_prev = None
+        # turn_wheel(): wheels turning off the table do not count as travel; where each wheel had to end
+        self._spin = False
+        self._mark = [None, None]
+        self._batt_warned = False
         # step 2: gripper state and sensors, created on first use
         self.grip_port = _GRIP_DEFAULT  # M1..M4, see setup_gripper()
         self.grip_state = None     # None (unknown, e.g. after power on or a cut), 'open', 'close'
@@ -242,6 +258,8 @@ class VisionBot:
             self._ready = False
             self._gyro_ok = False
             self._gyro_soft = False
+            self._spin = False
+            self._mark = [None, None]
             self.left = _Wheel(left, 1, self.p['dead_left'])
             self.right = _Wheel(right, -1, self.p['dead_right'])
             await self._connect_driver()
@@ -533,9 +551,16 @@ class VisionBot:
         self._raw[1] = raw[1]
         L = self.left
         R = self.right
+        was_l = L.pos
+        was_r = R.pos
         L.pos = raw[L.idx] * L.sign * 360 / TICKS_PER_REV
         R.pos = raw[R.idx] * R.sign * 360 / TICKS_PER_REV
-        if not self._gyro_ok:
+        if self._spin:
+            # turn_wheel(): the robot is lifted, so this is neither travel nor (without gyro) a turn
+            self._odo0[0] += L.pos - was_l
+            self._odo0[1] += R.pos - was_r
+            self._enc_prev = None if self._gyro_ok else (L.pos, R.pos)
+        elif not self._gyro_ok:
             # heading from encoders (slip-corrected with the learned turn ratio)
             if self._enc_prev is not None:
                 d = ((L.pos - self._enc_prev[0]) - (R.pos - self._enc_prev[1])) / 2
@@ -585,6 +610,21 @@ class VisionBot:
         self._heading = 0.0
         self._goal = 0.0
 
+    def battery(self):
+        # Battery voltage (V, 0.1 V steps) read by the motor driver; needs no setup(). About 0: the battery switch
+        # is off. -1: the motor driver does not answer (never raises).
+        try:
+            if self._md is None:
+                self._md = MotorDriverV2()
+            v = self._md.battery()
+        except (OSError, RuntimeError) as e:
+            if not self._batt_warned:
+                self._batt_warned = True
+                _say('không đọc được điện áp pin, %s: kiểm nguồn và dây cắm (%s)' % (_NO_DRIVER, e))
+            return -1.0
+        self._batt_warned = False
+        return v
+
     # ------------------------------------------------------------------ helpers
 
     def _claim(self):
@@ -593,6 +633,7 @@ class VisionBot:
             self._goal = None  # previous command was interrupted: its heading goal is meaningless
         self._gen += 1
         self._moving = True
+        self._spin = False
         return self._gen
 
     def _speed(self, v):
@@ -722,13 +763,13 @@ class VisionBot:
         return w.out
 
     def _drive(self, l, r):
+        # None: leave that motor as it is
         md = self._md
-        if self.p['duty_fine']:
-            md.set_motors_fine(self.left.port, l * self.left.sign)
-            md.set_motors_fine(self.right.port, r * self.right.sign)
-        else:
-            md.set_motors(self.left.port, l * self.left.sign)
-            md.set_motors(self.right.port, r * self.right.sign)
+        write = md.set_motors_fine if self.p['duty_fine'] else md.set_motors
+        if l is not None:
+            write(self.left.port, l * self.left.sign)
+        if r is not None:
+            write(self.right.port, r * self.right.sign)
 
     def _stalled(self, w, now, s):
         # True when wheel w lags its reference (direction s) and has not moved 5 deg for stall_ms
@@ -749,14 +790,14 @@ class VisionBot:
                 lg.append((ms, round(self.left.pos, 1), round(self.right.pos, 1), round(self._heading, 2),
                            self.left.out, self.right.out))
 
-    async def _finish(self, gen, why):
+    async def _finish(self, gen, why, brake=_BOTH):
         # end of a command that still owns the motors: brake, then release (Q14)
         self.last_result = why
         if gen != self._gen:
             return
         self._goal = self._goal if why == 'done' else None
         try:
-            self._md.brake(_BOTH)
+            self._md.brake(brake)
         except OSError:
             pass
         t0 = _ms()
@@ -802,9 +843,11 @@ class VisionBot:
 
     # ------------------------------------------------------------------ straight / wheels loop
 
-    async def _run_wheels(self, gen, vl, vr, target=None, duration_ms=None, hold=False):
+    async def _run_wheels(self, gen, vl, vr, target=None, duration_ms=None, hold=False, start=None, mark=None):
         # vl, vr: wheel speeds (deg/s, signed). target: wheel deg to travel (straight only, same sign as speeds).
         # hold: keep the heading with the gyro (straight). Returns 'done', 'cut', 'blocked_left', ...
+        # turn_wheel: with mark (wheel deg, instead of target) each wheel with a speed is braked when it has turned
+        # mark from start; a wheel with speed 0 is not driven at all.
         p = self.p
         L = self.left
         R = self.right
@@ -812,11 +855,16 @@ class VisionBot:
         self._read_wheels()
         L.sync(now)
         R.sync(now)
-        start_l = L.pos
-        start_r = R.pos
-        straight = target is not None or hold
+        start_l = L.pos if start is None else start[0]
+        start_r = R.pos if start is None else start[1]
         s = 1 if (vl + vr) >= 0 else -1
-        vmax = abs(vl) if straight else 0
+        brake = _BOTH
+        if mark is not None:
+            target = s * (mark + _MARK_PAST_DEG)
+            brake = (L.port if vl else 0) | (R.port if vr else 0)
+            L.out = R.out = 0
+        straight = target is not None or hold
+        vmax = max(abs(vl), abs(vr)) if straight else 0   # one wheel left out: the speed of the other
         v = 0.0                  # straight: common speed (deg/s, magnitude)
         r = 0.0                  # straight: common progress (deg, magnitude)
         cur = [0.0, 0.0]         # wheels: current ramped speeds
@@ -844,7 +892,7 @@ class VisionBot:
                 errs += 1
                 if errs > 20:
                     _say('dừng vì mất kết nối với mạch động cơ')
-                    await self._finish(gen, 'i2c')
+                    await self._finish(gen, 'i2c', brake)
                     return 'i2c'
                 continue
             now = _ms()
@@ -859,7 +907,7 @@ class VisionBot:
                 return 'done'
             if limit is not None and el > limit:
                 _say('dừng vì hết giờ (%d ms)' % el)
-                await self._finish(gen, 'timeout')
+                await self._finish(gen, 'timeout', brake)
                 return 'timeout'
             pl = L.pos - start_l
             pr = R.pos - start_r
@@ -870,9 +918,11 @@ class VisionBot:
                     if v > 0:
                         h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                     k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
-                lag = max(s * (start_l + s * r + k) - s * L.pos, s * (start_r + s * r - k) - s * R.pos)
+                lag = max(s * (start_l + s * r + k) - s * L.pos if vl else 0.0,
+                          s * (start_r + s * r - k) - s * R.pos if vr else 0.0)
                 if target is not None:
                     rem = abs(target) - r
+                    slow = rem if mark is None else max(0.0, mark - _MARK_CREEP_DEG - r)
                     if rem <= 0:
                         r = abs(target)
                         v = 0.0
@@ -880,23 +930,36 @@ class VisionBot:
                             reached = now
                             k_end = k
                     else:
-                        v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * rem))
+                        v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * slow))
                         v = max(v, min(p['v_min'], vmax))
                 else:
                     v = min(vmax, v + p['accel'] * dt)
+                if mark is not None:
+                    try:
+                        if vl and s * (L.pos - start_l) >= mark:
+                            self._md.brake(L.port)
+                            vl = L.out = 0
+                        if vr and s * (R.pos - start_r) >= mark:
+                            self._md.brake(R.port)
+                            vr = R.out = 0
+                    except OSError:
+                        pass   # try again in the next step
+                    if not vl and not vr:
+                        await self._finish(gen, 'done', brake)
+                        return 'done'
                 if lag < p['lag_max']:
                     r += v * dt
                     if target is not None and r > abs(target):
                         r = abs(target)
                 L.ref = start_l + s * r + k
                 R.ref = start_r + s * r - k
-                ul = self._wheel_out(L, s * v, dt)
-                ur = self._wheel_out(R, s * v, dt)
+                ul = self._wheel_out(L, s * v, dt) if vl or mark is None else None   # None: keep braked / free
+                ur = self._wheel_out(R, s * v, dt) if vr or mark is None else None
                 if reached is not None:
                     if (abs(L.ref - L.pos) <= p['hold_band'] + 1 and abs(R.ref - R.pos) <= p['hold_band'] + 1) \
                             or time.ticks_diff(now, reached) > 600:
                         self._drive(0, 0)
-                        await self._finish(gen, 'done')
+                        await self._finish(gen, 'done', brake)
                         return 'done'
             else:
                 for i, w, vt in ((0, L, vl), (1, R, vr)):
@@ -913,8 +976,48 @@ class VisionBot:
             for w, name, sv in ((L, 'trái', vl), (R, 'phải', vr)):
                 if sv and self._stalled(w, now, 1 if sv > 0 else -1):
                     _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
-                    await self._finish(gen, 'blocked_left' if w is L else 'blocked_right')
+                    await self._finish(gen, 'blocked_left' if w is L else 'blocked_right', brake)
                     return self.last_result
+
+    # ------------------------------------------------------------------ turn_wheel (debug, wheels off the table)
+
+    async def _spin_wheels(self, gen, vl, vr, deg):
+        # vl, vr: wheel speeds (deg/s, signed, 0: this wheel stays free). deg: wheel degrees to turn.
+        # The straight loop without gyro heading does the driving; then wait for the wheels to stand and measure.
+        L = self.left
+        R = self.right
+        self._read_wheels()            # movement up to here (by hand, coasting) still counts as travel
+        self._spin = True
+        s = 1 if (vl + vr) > 0 else -1
+        ticks0 = list(self._raw)
+        start = [L.pos, R.pos]
+        sides = []
+        for i, w, v, name in ((0, L, vl, 'trái'), (1, R, vr, 'phải')):
+            if not v:
+                continue
+            mark = self._mark[i]
+            if mark is not None and abs(w.pos - mark) <= _MARK_CHAIN_DEG:
+                start[i] = mark
+            self._mark[i] = None
+            sides.append((i, w, name))
+        for w, v in ((L, vl), (R, vr)):
+            if not v:
+                self._md.stop(w.port)      # free: the command before may have left it driven
+        res = await self._run_wheels(gen, vl, vr, start=start, mark=deg)
+        if res in ('cut', 'i2c') or not await self._wait_still(gen):
+            return res
+        self._read_wheels()
+        for i, w, name in sides:
+            ticks = (self._raw[w.idx] - ticks0[w.idx]) * w.sign * s
+            _say('bánh %s quay %.2f vòng (%d xung)' % (name, ticks / TICKS_PER_REV, ticks))
+            if res != 'done' and res != 'inexact':
+                continue
+            end = start[i] + s * deg
+            self._mark[i] = end
+            if abs(w.pos - end) > _MARK_TOL_DEG:
+                _say('bánh %s còn lệch %.1f độ' % (name, w.pos - end))
+                res = self.last_result = 'inexact'
+        return res
 
     # ------------------------------------------------------------------ turning in place
 
@@ -1205,6 +1308,27 @@ class VisionBot:
         self._hold_goal()
         return await self._guard(gen, self._turn_encoder(gen, s, deg, sp)) == 'done'
 
+    async def turn_wheel(self, wheel, direction, revolutions, speed=30):
+        # Debug, robot lifted: turn the 'left' / 'right' wheel or 'both' 'forward' / 'backward' by N revolutions
+        # (1 revolution = TICKS_PER_REV encoder ticks) and wait. Not travel: distance() and, without gyro, angle()
+        # stay. No heading hold. Returns True when every chosen wheel ended within 5 degrees.
+        if wheel not in ('left', 'right', 'both'):
+            raise ValueError('VisionBot: bánh phải là left, right hoặc both')
+        s = self._dir(direction, ('forward', 'backward'))
+        await self._ensure_ready()
+        sp = self._speed(speed)
+        deg = abs(float(revolutions)) * 360
+        if sp == 0 or deg == 0:
+            return True
+        gen = self._claim()
+        self._goal = None          # the next straight command takes the heading the robot has then
+        v = s * sp * DEG_S_PER_SPEED
+        res = await self._guard(gen, self._spin_wheels(gen, 0 if wheel == 'right' else v,
+                                                       0 if wheel == 'left' else v, deg))
+        if gen == self._gen:
+            self._spin = False
+        return res == 'done'
+
     async def move_time(self, direction, seconds, speed=50):
         # 'forward' / 'backward' / 'left' / 'right' for N seconds; waits until done.
         s = self._dir(direction, ('forward', 'backward', 'left', 'right'))
@@ -1350,9 +1474,17 @@ class VisionBot:
                 except OSError:
                     pass
             return
+        spin = self._spin
         gen = self._claim()
         self._goal = None
         await self._finish(gen, 'stopped')
+        if spin and gen == self._gen:   # turn_wheel() was cut: what the wheel rolled while braking is not travel
+            self._spin = True
+            try:
+                self._read_wheels()
+            except OSError:
+                pass
+            self._spin = False
 
     def stop_now(self):
         # synchronous emergency stop (app stop button, see stop_all()): all motors off, every command cut
@@ -1360,6 +1492,7 @@ class VisionBot:
         self._moving = False
         self._setting_up = 0   # Ctrl-C inside setup() leaves its task unfinished: the next run must not wait for it
         self._goal = None
+        self._spin = False
         if self._md is not None:
             self._grip_off(self.grip_port)
             try:

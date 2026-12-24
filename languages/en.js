@@ -56,3 +56,9 @@ Blockly.Msg.VBOT_COLOR_IS = "%1 sees color %2";
 Blockly.Msg.VBOT_COLOR_IS_TOOLTIP = "True when the colour seen is close to the attached value (usually a variable stored from the color sensor block).";
 Blockly.Msg.VBOT_COLOR_IS_BUILTIN = "%1 sees color %2";
 Blockly.Msg.VBOT_COLOR_IS_BUILTIN_TOOLTIP = "True when the sensor sees the chosen colour, no learning needed.";
+
+Blockly.Msg.VBOT_BOTH = "both";
+Blockly.Msg.VBOT_TURN_WHEEL = "%1 turn wheel %2 %3 %4 revolutions speed %5";
+Blockly.Msg.VBOT_TURN_WHEEL_TOOLTIP = "Lift the wheels off the table first! Turns only the chosen wheel by exactly this many revolutions of its encoder, speed 0-100; waits until done.";
+Blockly.Msg.VBOT_BATTERY = "%1 battery voltage (V)";
+Blockly.Msg.VBOT_BATTERY_TOOLTIP = "Battery voltage: below 6.5 V is a weak battery, about 0 means the battery switch is off, -1 means the motor driver does not answer.";

@@ -9,6 +9,7 @@ Thiết kế đã chốt: `docs/decisions.md`.
 - Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng, đã chạy bộ đo trên robot lượt pin đầy (đo bằng camera). Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
 - Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng; line đã chạy trên robot, bộ đo bước 2 chưa chạy. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
 - Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã cài vào app OhStem từ `main` và chạy khối di chuyển, khối line trên robot. Xem `docs/step3-blocks.md`.
+- Nhóm "Kiểm tra (debug)" (24/12): quay bánh theo số vòng (kê bánh khỏi mặt bàn) và xem điện áp pin; đã kiểm trên mô phỏng, chưa chạy trên robot.
 
 ## Cài vào app.ohstem.vn
 

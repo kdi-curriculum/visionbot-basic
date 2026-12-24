@@ -49,6 +49,8 @@ Chú thích:
 | Q17 Bước 3: cài app, chạy bằng khối | đã làm | chạy một phần | Đã cài, đã chạy khối di chuyển và line. Chưa chạy khối càng, siêu âm, màu, đi N giây |
 | Q18 Mức nghiệm thu | | chạy một phần | Bảng dưới |
 
+**Thêm sau lượt rà này:** Q19 (24/12, nhóm kiểm tra phần cứng: quay bánh theo số vòng, điện áp pin): code đã làm, đã kiểm trên mô phỏng, chưa chạy trên robot.
+
 ### Q18 trên robot (main, pin 7,3 đến 7,5 V, camera)
 
 Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở phía xa ô (`docs/gearbox.md` mục 5). Vì vậy các dòng sát mức phải đo lại bằng thước.

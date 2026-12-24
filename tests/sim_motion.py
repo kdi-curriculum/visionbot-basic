@@ -107,6 +107,7 @@ class Plant:
         self.yaw_drift = (0.0, 0.0)  # deg of body yaw per cm, moving forward / backward (robot 21/12: about -0.4 / -1)
         self.heading = 0.0           # true robot heading, clockwise deg
         self.rot = 0.0               # true robot rate, clockwise deg/s
+        self.lifted = False          # wheels off the table (tests/sim_debug.py): the body neither moves nor turns
         self.x = 0.0                 # cm, along the initial heading
         self.y = 0.0                 # cm, to the right
         self.turn_ratio = 2.4        # wheel deg per robot deg when turning in place (slip)
@@ -240,6 +241,9 @@ class Plant:
                     nw = 0.0
                 self.w[i] = nw
             self.th[i] += self.w[i] * dt
+        if self.lifted:
+            self.rot = 0.0
+            return
         vl = self.w[0] * self.sign[0]
         vr = self.w[1] * self.sign[1]
         spin = abs(vl - vr) / (abs(vl) + abs(vr) + 1e-6)

@@ -76,11 +76,11 @@ load('definition.js');
 const toolbox = fs.readFileSync(path.join(ROOT, 'toolbox.xml'), 'utf8');
 const types = [...toolbox.matchAll(/<block type="([a-z_0-9]+)"/g)].map((m) => m[1]);
 const defined = Object.keys(Blockly.Blocks).filter((t) => t.startsWith('vbot_'));
-check(types.length === 19 && new Set(types).size === 19, 'toolbox has 19 different blocks (' + types.length + ')');
+check(types.length === 21 && new Set(types).size === 21, 'toolbox has 21 different blocks (' + types.length + ')');
 check(defined.every((t) => types.includes(t)) && types.every((t) => defined.includes(t)),
   'toolbox lists exactly the defined vbot_ blocks');
 const labels = [...toolbox.matchAll(/<label text="([^"]+)"/g)].map((m) => m[1]);
-check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu']),
+check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu', 'Kiểm tra (debug)']),
   'toolbox labels: ' + labels.join(', '));
 check(types[0] === 'vbot_setup', 'setup block is first');
 check(/<label text="Càng kẹp"[^>]*><\/label>\s*<block type="vbot_setup_gripper">/.test(toolbox),
@@ -98,7 +98,7 @@ for (const m of toolbox.matchAll(/<block type="([a-z_0-9]+)">?[\s\S]*?<\/block>/
     problems.push(m[1] + ': ' + e.message);
   }
 }
-check(built === 19 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
+check(built === 21 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
 const tips = [];
 for (const b of ws0.getTopBlocks(false)) {
   if (!b.type.startsWith('vbot_')) continue;
@@ -120,6 +120,18 @@ const portCode = ports.map((p) => {
 });
 check(portCode.join('') === ports.map((p) => 'robot.setup_gripper(' + p + ')\n').join(''),
   'gripper setup generates one call per port: ' + portCode.join('').trim().split('\n').join(' / '));
+
+check(/<label text="Kiểm tra \(debug\)"[^>]*><\/label>\s*<block type="vbot_turn_wheel">[\s\S]*?<\/block>\s*<block type="vbot_battery">/.test(toolbox) &&
+  types.slice(-2).join() === 'vbot_turn_wheel,vbot_battery', 'debug group is last in the toolbox');
+
+const wheelWs = new Blockly.Workspace();
+const wheel = wheelWs.newBlock('vbot_turn_wheel');
+const options = (name) => wheel.getField(name).getOptions().map((o) => o[1]).join();
+check(options('WHEEL') === 'left,right,both' && options('DIR') === 'forward,backward',
+  'turn wheel: wheel ' + options('WHEEL') + ', direction ' + options('DIR'));
+Blockly.Python.init(wheelWs);
+check(Blockly.Python.blockToCode(wheel) === "await robot.turn_wheel('left', 'forward', 0, 30)\n",
+  'turn wheel with empty sockets: 0 revolutions, speed 30: ' + Blockly.Python.blockToCode(wheel).trim());
 
 // ---------------------------------------------------------------- sample program
 
@@ -161,12 +173,14 @@ const program = chain([
     '<field name="OP">&gt;</field>' + num('CM', 40) + '</block></value>%NEXT%</block>',
   st('vbot_stop'),
   printSt('<block type="vbot_distance"></block>'),
+  st('vbot_turn_wheel', '<field name="WHEEL">both</field><field name="DIR">backward</field>' + num('REVS', 0.5) + num('SPEED', 30)),
+  printSt('<block type="vbot_battery"></block>'),
 ]);
 
 const ws = new Blockly.Workspace();
 Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + program + '</xml>'), ws);
 const usedTypes = new Set(ws.getAllBlocks(false).map((b) => b.type).filter((t) => t.startsWith('vbot_')));
-check(usedTypes.size === 19, 'sample program uses all 19 blocks (' + usedTypes.size + ')');
+check(usedTypes.size === 21, 'sample program uses all 21 blocks (' + usedTypes.size + ')');
 const code = Blockly.Python.workspaceToCode(ws);
 const expect = [
   'from vbot import *', 'await robot.setup(E1, E2)', 'robot.reset_distance_angle()',
@@ -176,6 +190,7 @@ const expect = [
   "await robot.gripper('open')",
   "await robot.gripper('close')", 'learned = robot.color()', 'if robot.is_color(learned):', "if robot.is_color('red'):",
   'if robot.line_match(0, 1, 1, 0, 0) and robot.sonar_cm() < 30:', 'print(robot.line_read(3))', 'print(robot.sonar_cm())',
+  "await robot.turn_wheel('both', 'backward', 0.5, 30)", 'print(robot.battery())',
 ];
 const absent = expect.filter((e) => !code.includes(e));
 check(absent.length === 0, 'generated Python has the expected calls ' + absent.join(' | '));
