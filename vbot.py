@@ -224,7 +224,7 @@ class VisionBot:
         self._gen = 0              # command generation: a new command or stop() bumps it, older loops exit
         self._moving = False
         self._motion_end = 0
-        self._drive_ms = 0       # when the wheels were last given a duty (_drive)
+        self._drive_ms = 0       # when a loop last gave the wheels a duty (_drive) or braked them (_finish)
         self._softable = -1      # generation of a loop that can slow down for stop() (straight, wheels driven)
         self._slowing = -1       # generation of a loop that is slowing down now
         self._stop_req = -1      # generation of the command stop() asked to slow down
@@ -833,6 +833,8 @@ class VisionBot:
         if gen != self._gen:
             return
         self._softable = self._slowing = -1
+        self._cont_gen = -1        # a move() during the brake below starts a new loop, this one is over
+        self._drive_ms = _ms()
         self._goal = self._goal if why == 'done' else None
         try:
             self._md.brake(brake)
@@ -1466,6 +1468,7 @@ class VisionBot:
             return
         self._cont = (vl, vr, hold)
         if self._cont_gen == self._gen and self._moving:
+            self._slowing = self._stop_req = -1    # takes back a stop() that is slowing the robot down
             await asyncio.sleep_ms(0)
             return
         gen = self._claim()
@@ -1521,10 +1524,9 @@ class VisionBot:
             dt = min(0.05, time.ticks_diff(tu, t_us) / 1e6)
             t_us = tu
             vl, vr, hold = self._cont
-            if stop_cont is not None and self._cont != stop_cont:
-                stop_cont = None           # a new move() or set_wheels() takes the stop back
-                self._slowing = self._stop_req = -1
-            if stop_cont is None and self._stop_req == gen:
+            if self._stop_req != gen:
+                stop_cont = None           # a new move() or set_wheels() took the stop back (_continuous)
+            elif stop_cont is None:
                 stop_cont = self._cont
                 self._slowing = gen
                 vm = max(abs(cur[0]), abs(cur[1]), 1.0)
@@ -1603,6 +1605,8 @@ class VisionBot:
             self._stop_req = gen0
             t0 = _ms()
             while self._gen == gen0 and self._moving and self._stop_req == gen0 and time.ticks_diff(_ms(), t0) < 3000:
+                if time.ticks_diff(_ms(), self._drive_ms) > (100 if self._softable == gen0 else 200):
+                    break          # the loop is dead (its task was cancelled) or cannot read the wheels: brake now
                 await asyncio.sleep_ms(5)
             if self._gen != gen0 or not self._moving or self._stop_req != gen0:
                 return

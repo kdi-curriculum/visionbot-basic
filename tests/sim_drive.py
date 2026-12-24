@@ -574,6 +574,7 @@ DECEL_MAX = {10: 2000.0, 30: 2000.0, 50: 2000.0, 80: 6000.0, 100: 8500.0}   # de
 EXTRA_MAX = 15.0                   # cm, every speed
 MORE_MAX = {10: 1.0, 30: 5.0, 50: 14.0, 80: 15.0, 100: 15.0}    # cm more than the hard brake (agreed 5 at 30, 14 at 50)
 HEADING_MORE = 2.0                 # deg the heading may end further off than after the hard brake
+HEADING_KNOWN = 4.5                # the same for the cases of KNOWN_HEADING (24/12: 3.9 at most)
 DECEL_CM_MAX = 1700.0
 BACK_MAX = 3.0                     # deg a wheel may turn back, as in smooth_and_stopped
 SOFT_PLANTS = [dict(delay=d, gain=g, battery=b) for d in (0.0, 0.03, 0.06) for g in (0.8, 1.2) for b in (6.8, 8.2)]
@@ -618,7 +619,7 @@ async def t_soft_stop_time():
                     bad.append('bánh còn điện %s' % (m['u_end'],))
                 if head > HEADING_MORE:
                     missed.append((kind, label(plant), speed))
-                    if missed[-1] not in KNOWN_HEADING:
+                    if missed[-1] not in KNOWN_HEADING or head > HEADING_KNOWN:
                         bad.append('hướng lệch hơn phanh gấp %.1f độ' % head)
                 if bad:
                     fails.append('%s %s tốc độ %d: %s' % (kind, label(plant), speed, '; '.join(bad)))
@@ -665,6 +666,14 @@ async def t_soft_stop_switch():
         on = await ending(kind, speed, delay=0.03)
         assert abs(on['decel'] - off['decel']) <= 0.02 * off['decel'] and abs(on['turned'] - off['turned']) < 1.0, (
             kind, speed, on, off)
+    # stop() while move('left') turns the robot in place: braked at once
+    r = await robot(None, None, delay=0.03, tau_brake=BRAKE_TAU)
+    await r.move('left', 50)
+    await asyncio.sleep(1.0)
+    t0 = S.sim_us() / 1000
+    await r.stop()
+    el = S.sim_us() / 1000 - t0
+    assert el < 250 and S.PLANT.u == [0, 0], (el, S.PLANT.u)
     return '; '.join(res) + '; tốc độ 10 và quay tại chỗ không đổi'
 
 
@@ -754,6 +763,53 @@ async def t_soft_stop_retarget():
         ratio = d[0] / d[1]
         assert S.PLANT.u == [0, 0] and 1.35 < ratio < 1.65, (d, ratio)
         res.append('set_wheels(60, 40) rồi stop(): hai bánh quay thêm %.0f và %.0f độ (tỉ lệ %.2f)' % (d[0], d[1], ratio))
+    return '; '.join(res)
+
+
+async def t_soft_stop_same_move():
+    # stop() in one task, then move() with the SAME or another speed in another: the newer command wins at any moment,
+    # also right after stop() asked and during the 150 ms brake at the end
+    n = 0
+    for speed in (50, 40):
+        for wait in (0.0, 0.004, 0.1, 0.3, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 1.0):
+            r = await robot(None, None, delay=0.03, tau_brake=BRAKE_TAU)
+            await r.move('forward', 50)
+            await asyncio.sleep(1.5)
+            stopper = asyncio.create_task(r.stop())
+            await asyncio.sleep(wait)
+            await r.move('forward', speed)
+            await asyncio.wait_for(stopper, 2.0)
+            await asyncio.sleep(1.5)
+            v = S.PLANT.w[0] * S.PLANT.sign[0]
+            assert r._moving and abs(v - speed * 12) < 100, (speed, wait, r._moving, v)
+            await r.stop()
+            assert not r._moving
+            n += 1
+    return '%d lượt: robot luôn chạy theo lệnh mới' % n
+
+
+async def t_soft_stop_cancelled():
+    # the task of the command is cancelled (its loop is dead, the driver keeps the last duty): stop() must not wait 3 s
+    res = []
+    for before in (True, False):
+        r, cmd, until_slowing = await slow_robot(50, 5.0, delay=0.03)
+        await asyncio.sleep(1.5)
+        x = S.PLANT.x
+        t0 = S.sim_us() / 1000
+        if before:
+            cmd.cancel()
+            await r.stop()
+        else:
+            stopper = asyncio.create_task(r.stop())
+            await asyncio.sleep(0.1)
+            cmd.cancel()
+            await stopper
+        el = S.sim_us() / 1000 - t0
+        await asyncio.sleep(0.5)
+        S.PLANT.step()
+        run = S.PLANT.x - x
+        assert el < 500 and run < EXTRA_MAX and S.PLANT.u == [0, 0] and not r._moving, (before, el, run, S.PLANT.u)
+        res.append('huỷ %s stop(): xong sau %.0f ms, trôi %.1f cm' % ('trước' if before else 'giữa', el, run))
     return '; '.join(res)
 
 
@@ -881,7 +937,7 @@ TESTS = [t_model_old_params, t_model_light_params, t_before_fails, t_robot_80cm,
          t_robots_cruise, t_robots_backward, t_robots_turns, t_encoder_turns_stop, t_low_speed, t_one_side_stops,
          t_brake_write_fails, t_soft_stop_time, t_soft_stop_cm, t_soft_stop_switch, t_soft_stop_cut,
          t_soft_stop_retarget, t_soft_stop_i2c, t_soft_stop_blocked, t_soft_stop_tracks, t_soft_stop_idle,
-         t_soft_stop_distance]
+         t_soft_stop_distance, t_soft_stop_same_move, t_soft_stop_cancelled]
 
 
 async def run_all(names):
