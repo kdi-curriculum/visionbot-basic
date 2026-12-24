@@ -455,8 +455,41 @@ async def t_one_side_stops():
     return 'bánh dừng lùi tối đa %.1f độ' % max(res)
 
 
+async def t_brake_write_fails():
+    # the brake at the end of a move fails once (I2C glitch): the duty is cut at once, not after brake_ms
+    res = []
+    brake = S.FakeDriver.brake
+    failed = []
+
+    def flaky(self, mask=63):
+        if not failed:
+            S.i2c_cost()
+            failed.append(S.sim_us() / 1000)
+            raise OSError(5)
+        return brake(self, mask)
+
+    for speed in (30, 100):
+        r = await robot()
+        rows = []
+        failed.clear()
+        task = asyncio.create_task(record(rows))
+        S.FakeDriver.brake = flaky
+        try:
+            ok = await r.move_distance('forward', 30, speed)
+        finally:
+            S.FakeDriver.brake = brake
+        await asyncio.sleep(0.5)
+        task.cancel()
+        driven = [x[0] - failed[0] for x in rows if x[0] > failed[0] and (x[4] or x[5])]
+        assert ok and max(driven or [0]) <= 30, (speed, ok, driven)
+        assert abs(S.PLANT.x - 30) <= 1.0, S.PLANT.x
+        res.append('%.2f cm' % S.PLANT.x)
+    return 'đi 30 cm, lệnh phanh lỗi một lần: %s' % ', '.join(res)
+
+
 TESTS = [t_model_old_params, t_model_light_params, t_before_fails, t_robot_80cm, t_robots_straight,
-         t_robots_cruise, t_robots_backward, t_robots_turns, t_encoder_turns_stop, t_low_speed, t_one_side_stops]
+         t_robots_cruise, t_robots_backward, t_robots_turns, t_encoder_turns_stop, t_low_speed, t_one_side_stops,
+         t_brake_write_fails]
 
 
 async def run_all(names):

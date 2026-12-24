@@ -816,7 +816,7 @@ class VisionBot:
         try:
             self._md.brake(brake)
         except OSError:
-            pass
+            self._wheels_off()     # no brake: at least cut the duty now, the wheels are still driven
         t0 = _ms()
         while time.ticks_diff(_ms(), t0) < self.p['brake_ms']:
             self._imu_update()

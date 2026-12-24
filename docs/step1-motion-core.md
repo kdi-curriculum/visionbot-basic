@@ -14,7 +14,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
 | [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (16 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
-| [`tests/sim_drive.py`](../tests/sim_drive.py) | Đi thẳng trên mô hình robot khớp theo trace 24/12: không dao động, không giật lùi cuối lệnh, sai quãng, quay, tốc độ thấp (11 bài, 24/12) |
+| [`tests/sim_drive.py`](../tests/sim_drive.py) | Đi thẳng trên mô hình robot khớp theo trace 24/12: không dao động, không giật lùi cuối lệnh, sai quãng, quay, tốc độ thấp, lệnh phanh lỗi (12 bài, 24/12) |
 | [`tests/sim_debug.py`](../tests/sim_debug.py) | `turn_wheel()` và `battery()` trên mô phỏng kê bánh (24/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
@@ -72,7 +72,7 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
   - Bánh đang giảm từ tốc độ cao xuống dưới `pulse_dps` mà còn quay nhanh (từ 2 × `pulse_dps`) thì vẫn theo bộ tốc độ, không nhận xung khởi động toàn phần.
   - Duty gửi xuống driver theo bước 0,1% (`duty_fine` 1). `set duty_fine 0` để về số nguyên như cũ.
 
-- Tham chiếu đứng yên (`set_wheels` một bánh 0, hay một bên đang đổi chiều): giữ như cũ.
+- Tham chiếu đứng yên (`set_wheels` một bánh 0, hay một bên đang đổi chiều): bánh đã đứng thì giữ như cũ, bánh còn trôi thì xem mục dừng ở dưới.
 - `dead_left`, `dead_right` đổi bằng `set` có tác dụng ngay (trước đây chỉ sau `setup`).
 
   **Trước đó (22/12)** duty = `run + ((v + 3 × độ tụt) / 264)² + 0,6 × độ tụt + boost`, `run` 27,5%, `boost_ki` 0,25. Trên robot 24/12 (pin 7,8 V) đi 80 cm tốc độ 30 bánh lên xuống giữa khoảng 160 và 530 độ/giây, chu kì khoảng 0,8 giây, điện 3 đến 37%: điện nền cao hơn thực tế khoảng 10%, hệ số theo độ tụt quá mạnh cho động cơ chậm, không có phần hãm.
@@ -80,7 +80,7 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 **Dừng cuối lệnh đi thẳng (sửa 24/12, lỗi L9 "giật khi dừng").** Trước đó tham chiếu dừng ở đích rồi giữ vị trí bằng lực nhảy bậc hai chiều tới 0,6 giây mới phanh; trên robot bánh giật tới lui. Bây giờ:
 
 - Tham chiếu giảm tốc (`end_decel` 600 độ/giây²) về `v_end` (100 độ bánh/giây) trước đích `end_deg` (45 độ bánh), rồi chạy tiếp quá đích (tối đa 60 độ) để bánh còn thiếu vẫn được đẩy.
-- Phanh cả hai bánh khi quãng còn lại ≤ quãng sẽ trôi = `coast_s` (0,08 giây) × tốc độ hai bánh. Không giữ vị trí, không đẩy lùi.
+- Phanh cả hai bánh khi quãng còn lại ≤ quãng sẽ trôi = `coast_s` (0,08 giây) × tốc độ hai bánh. Không giữ vị trí, không đẩy lùi. Lệnh phanh lỗi I2C thì ngắt điện ngay (thử tối đa 5 lần), không để bánh chạy tiếp hết 150 ms chờ phanh.
 - Quay bằng encoder (khi cảm biến góc hỏng) dừng cùng cách, quãng trôi tính bằng một nửa (lốp bị chà khi quay tại chỗ, đoán, chưa đo).
 - `set_wheels` cho một bánh về 0 khi bánh còn trôi: tham chiếu đi theo bánh tới khi đứng, không kéo ngược lại.
 - Quay bằng cảm biến góc: bánh chạy trước bánh kia quá `turn_sync` thì tạm thả (trước chỉ tham chiếu chờ).
