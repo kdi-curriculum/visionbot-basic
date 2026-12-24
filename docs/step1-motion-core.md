@@ -14,6 +14,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
 | [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (16 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
+| [`tests/sim_debug.py`](../tests/sim_debug.py) | `turn_wheel()` và `battery()` trên mô phỏng kê bánh (24/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
 | [`tools/robot_bench.py`](../tools/robot_bench.py) | Chương trình phía robot nhận lệnh đo qua BLE |
@@ -34,6 +35,8 @@ await robot.stop()                              # phanh rồi nhả
 robot.distance()                                # cm đã đi, trung bình hai bánh, tới là dương
 robot.angle()                                   # độ đã quay, quay phải là dương
 robot.reset_distance_angle()
+await robot.turn_wheel('left', 'forward', 10, 30)  # kiểm phần cứng, kê bánh: 'left' | 'right' | 'both', số vòng
+robot.battery()                                 # điện áp pin (V), -1 khi không đọc được
 ```
 
 | Lệnh | Khối dự kiến (Q6, Q7) | Chờ xong | Trả về |
@@ -47,6 +50,8 @@ robot.reset_distance_angle()
 | `stop()` | dừng | có (150 ms phanh) | |
 | `distance()`, `angle()` | quãng đường đã đi (cm), góc quay của robot (độ) | | số, làm tròn 0,1 |
 | `reset_distance_angle()` | đặt lại quãng đường và góc về 0 | | |
+| `turn_wheel(wheel, dir, revs, speed=30)` | quay bánh [trái/phải/cả hai] [tới/lùi] [10] vòng tốc độ [30] | có | `True` khi mọi bánh đã chọn dừng lệch không quá 5 độ; `False` khi bị cắt, bị chặn, hết giờ, mất I2C, lệch hơn (`inexact`) |
+| `battery()` | điện áp pin (V) | | số vôn (bước 0,1); -1 khi không đọc được mạch động cơ |
 
 `robot.last_result` ghi lí do kết thúc lệnh gần nhất: `done`, `cut` (lệnh khác hay `stop()` cắt), `stopped`, `blocked_left`, `blocked_right`, `timeout`, `inexact`, `i2c`, `error`. Bench dùng trường này; khối không cần.
 
@@ -104,7 +109,27 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 - **Pin:** `setup()` đọc `battery()` của MDV2. Dưới 3 V: in cảnh báo công tắc nguồn tắt hoặc chưa cắm pin. Dưới 6,5 V: in cảnh báo pin yếu. Cả hai kèm số V, không chặn chương trình; đọc lỗi thì bỏ qua. Ngưỡng 6,5 V nằm dưới mức pin yếu 6,8 V của Q15/Q18, là mức thư viện vẫn phải chạy.
 - **Dừng app giữa lúc khởi tạo:** `stop_now()` bỏ cờ "đang khởi tạo", để lần chạy sau (không reset) không chờ mãi. asyncio còn giữ chương trình cũ và cho nó chạy tiếp ở lần sau, nên `setup()` cũ thấy mình đã bị cắt thì tự kết thúc (`CancelledError`), không chạy chồng với `setup()` mới. `stop()` khi `setup()` vừa hỏng vẫn gửi lệnh dừng hai bánh.
 - **Quay bằng encoder mà mất mạch động cơ:** đếm quá 20 lỗi thì dừng với `dừng vì mất kết nối với mạch động cơ` như ba vòng điều khiển kia (trước đó lệnh chạy mãi).
+- **Mạch động cơ chập chờn đúng lúc tắt bánh (24/12):** lệnh tắt hai bánh ở cuối lệnh hay khi lỗi được thử lại tới 5 lần, cách 5 ms. Trước đó chỉ thử một lần: hỏng thì lệnh trả `False` mà bánh vẫn quay. Mất hẳn kết nối thì vẫn không tắt được bánh từ phần mềm, phải tắt nguồn.
 - **Chưa làm:** đánh thức lại cảm biến góc khi nó đứng số **giữa lúc đang chạy**. Vẫn chuyển sang encoder như cũ tới lần `setup()` sau, vì trong lúc chip ngủ không biết robot đã quay bao nhiêu và gyro cần thời gian khởi động lại.
+
+## Nhóm kiểm tra phần cứng (debug, 24/12)
+
+Thắng yêu cầu 24/12: "Để quay bánh theo số vòng. (robot không di chuyển). Xem số pin". Hiểu là robot được **kê bánh khỏi mặt bàn**: khối chỉ quay bánh, không lái robot, nên không giữ hướng bằng gyro. **Mới kiểm trên mô phỏng (`tests/sim_debug.py`), chưa chạy trên robot.**
+
+**`turn_wheel(wheel, direction, revolutions, speed=30)`.** Đánh dấu một vạch trên bánh, cho quay N vòng, xem vạch có về đúng chỗ. 1 vòng = `TICKS_PER_REV` (1.152) xung của encoder bánh đó. Số vòng lẻ được (0,5); trị âm lấy trị tuyệt đối; 0 vòng hay tốc độ 0 thì trả về ngay, không cắt lệnh đang chạy. Bánh không chọn được thả (không cấp điện, không phanh), kể cả khi lệnh trước đang cho nó quay. "Cả hai" quay cùng chiều, chung một tiến độ, mỗi bánh đo và dừng theo encoder riêng.
+
+- **Vòng điều khiển** là vòng đi thẳng sẵn có (`_run_wheels`), không giữ hướng, bỏ bánh không chọn.
+- **Dừng:** giữ bánh ở tham chiếu đứng yên thì nó lắc ±15 độ, nên bánh được **phanh ngay khi tới vạch**. Tham chiếu chậm xuống `v_min` (30 độ/giây) từ 45 độ trước vạch cho bánh bò tới, rồi chạy tiếp quá vạch (tối đa 60 độ) để bánh dừng non vẫn được đẩy, hay bị báo chặn sau 2 giây. Vì bò đoạn cuối, lệnh lâu hơn thời gian tính theo tốc độ khoảng 1,5 giây.
+- **Không cộng dồn sai số:** lần gọi sau mà bánh còn trong 6 độ quanh chỗ lần trước phải tới thì tính từ chỗ đó. Bánh bị xoay tay hơn 6 độ, hay lệnh khác đã quay nó, thì tính từ chỗ đang đứng.
+- **Không tính là đi:** số vòng quay **không cộng vào `distance()`**, kể cả khi bị cắt giữa chừng. Không có gyro thì `angle()` cũng không đổi (có gyro thì góc vẫn theo gyro, xoay robot trên tay vẫn đếm). Lệnh đi thẳng kế tiếp lấy hướng hiện tại làm mốc, không lái về hướng cũ.
+- **In ra terminal** khi xong, mỗi bánh một dòng, số đo thật từ encoder: `VisionBot: bánh trái quay 10.00 vòng (11520 xung)`. Số dương là đúng chiều đã lệnh. Lệch hơn 5 độ thì thêm `bánh trái còn lệch ... độ`.
+- **Bảo vệ như lệnh khác:** tự khởi tạo, `stop()` và nút Dừng của app, lệnh mới thay lệnh cũ, bánh chặn 2 giây (chỉ xét bánh đã chọn), hết giờ, mất I2C, `last_result`.
+
+Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô hình: có và không tải, pin yếu, ma sát dính; tính cả phần trôi 1 giây sau lệnh): tệ nhất 3,2 độ (không tải, tốc độ 100), còn lại dưới 1,6 độ. Robot thật trôi sau khi phanh bao nhiêu thì chưa đo.
+
+**Chốt `TICKS_PER_REV`:** nếu bánh thật là 1.170 xung mỗi vòng thì sau 10 vòng vạch còn thiếu khoảng 55 độ (mỗi vòng 5,6 độ), terminal vẫn in 10,00 vòng (`docs/gearbox.md` mục 2).
+
+**`battery()`.** Đọc điện áp từ mạch MDV2, không cần `setup()` (như các khối cảm biến). Dưới 6,5 V là yếu; gần 0 là chưa bật công tắc pin. Mạch động cơ không trả lời thì trả -1 và in nhắc một lần, không ném lỗi. Không đổi ra phần trăm vì chưa có đường cong xả.
 
 ## Câu kĩ thuật tự chốt
 

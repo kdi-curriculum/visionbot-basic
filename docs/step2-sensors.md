@@ -175,7 +175,7 @@ MicroPython v1.22.2 ...
 - **Q8, đo rung:** thêm 600 ms bỏ qua ở đầu (xem bảng tự chốt). Ngưỡng, số cửa sổ và giới hạn 3,5 giây giữ như Q8.
 - **Q8, không có IMU:** thêm nhánh chạy theo thời gian; Q8 không nói tới trường hợp này.
 - **Q8, cổng và chiều càng (24/12):** thêm khối chọn cổng (mặc định M3), mở là duty âm. Ghi ở Q8 trong `docs/decisions.md`.
-- Không đổi tên hay ô nhập của các khối đã có; 24/12 thêm một khối (chọn cổng càng), tổng 19.
+- Không đổi tên hay ô nhập của các khối đã có; 24/12 thêm một khối (chọn cổng càng) và hai khối kiểm tra phần cứng, tổng 21.
 
 ## Kiểm khi chưa có robot (21/12/2026)
 

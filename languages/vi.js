@@ -56,3 +56,9 @@ Blockly.Msg.VBOT_COLOR_IS = "%1 đang thấy màu %2";
 Blockly.Msg.VBOT_COLOR_IS_TOOLTIP = "Đúng khi màu đang thấy gần với màu gắn vào (thường là biến đã lưu từ khối cảm biến màu).";
 Blockly.Msg.VBOT_COLOR_IS_BUILTIN = "%1 đang thấy màu %2";
 Blockly.Msg.VBOT_COLOR_IS_BUILTIN_TOOLTIP = "Đúng khi cảm biến đang thấy màu đã chọn, không cần học trước.";
+
+Blockly.Msg.VBOT_BOTH = "cả hai";
+Blockly.Msg.VBOT_TURN_WHEEL = "%1 quay bánh %2 %3 %4 vòng tốc độ %5";
+Blockly.Msg.VBOT_TURN_WHEEL_TOOLTIP = "Kê bánh khỏi mặt bàn trước! Chỉ quay bánh đã chọn đúng số vòng theo encoder, tốc độ 0-100; quay xong mới chạy khối sau.";
+Blockly.Msg.VBOT_BATTERY = "%1 điện áp pin (V)";
+Blockly.Msg.VBOT_BATTERY_TOOLTIP = "Điện áp pin: dưới 6,5 V là pin yếu, gần 0 là chưa bật công tắc pin, -1 là không đọc được mạch động cơ.";
