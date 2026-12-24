@@ -12,6 +12,7 @@
 #   await robot.set_wheels(30, -30)                 # returns at once
 #   await robot.stop()                              # brake, then release; cuts any running command
 #   robot.distance(), robot.angle(), robot.reset_distance_angle()
+#   robot.setup_gripper(M3)                         # gripper motor port M1..M4, M3 when not called
 #   await robot.gripper('open')                     # 'open' | 'close', waits until done (step 2)
 #   robot.line_match(0, 1, 1, 0, 0), robot.line_read(3), robot.sonar_cm(), robot.color(), robot.is_color('red')
 #
@@ -29,10 +30,15 @@ from vbot_mdv2 import MotorDriverV2  # local import
 from vbot_imu import Mpu6050, GYRO_LSB_PER_DPS, ACCEL_LSB_PER_G  # local import
 from vbot_sensors import Line5, Sonar, ColorSensor  # local import
 
+# Motor port masks, same values as vbot_mdv2.py (the RAM bundle of tools/vbot_link.py shares one namespace).
+M1 = 1
+M2 = 2
+M3 = 4
+M4 = 8
 E1 = 16
 E2 = 32
 _BOTH = 48  # E1 | E2
-_GRIP_PORT = 8  # M4: gripper motor (DC motor + lead screw, no encoder, no end switch)
+_GRIP_DEFAULT = M3  # gripper motor (DC motor + lead screw, no encoder, no end switch) without setup_gripper()
 
 WHEEL_DIAMETER_MM = 65.0   # robot ohstem-yolo-uno-ec34, 29/11/2026 (main_ble.py used 80 mm: encoder read 20-30% long)
 WHEEL_TRACK_MM = 116.6
@@ -148,9 +154,10 @@ class VisionBot:
             'nudge_duty': 35.0, 'nudge_duty_max': 70.0, 'nudges': 8,
             'nudge_ms0': 30, 'nudge_ms_per_deg': 15, 'nudge_ms_max': 150,
             'brake_ms': 150,
-            # gripper on M4 (Q8, Q9), numbers from rnd/README.md and rnd/tools/cang_tu_dung.py (13/10/2026):
-            # at 60% + opens, - closes; running 0.013..0.06 g, gripped 0.004..0.008 g (accelerometer std,
-            # low pass filter off), threshold 0.009 g, 2 windows of 100 ms in a row, 3.5 s at most.
+            # gripper (Q8, Q9), numbers from rnd/README.md and rnd/tools/cang_tu_dung.py (13/10/2026): at 60%
+            # running 0.013..0.06 g, gripped 0.004..0.008 g (accelerometer std, low pass filter off), threshold
+            # 0.009 g, 2 windows of 100 ms in a row, 3.5 s at most. Duty - opens, + closes (Thắng on the robot,
+            # 24/12/2026; on 13/10 the M4 robot was the other way round).
             'grip_duty': 60.0, 'grip_vib': 0.009, 'grip_win_ms': 100, 'grip_windows': 2,
             'grip_skip_ms': 600,   # no stall check at the start: lead screw backlash (main_ble.py kep, 14/10)
             'grip_max_ms': 3500,
@@ -197,9 +204,11 @@ class VisionBot:
         self._odo0 = [0.0, 0.0]
         self._enc_prev = None
         # step 2: gripper state and sensors, created on first use
+        self.grip_port = _GRIP_DEFAULT  # M1..M4, see setup_gripper()
         self.grip_state = None     # None (unknown, e.g. after power on or a cut), 'open', 'close'
         self.grip_ms = 0           # duration of the last gripper command
-        self._grip_owner = None    # generation of the gripper command that turned M4 on
+        self._grip_owner = None    # generation of the gripper command that turned the gripper motor on
+        self._grip_cmd = None      # generation of the latest gripper command
         self.grip_log = None       # set to [] to record the vibration of every window (bench tool)
         self._grip_warned = False
         self._line = None
@@ -1257,7 +1266,7 @@ class VisionBot:
     async def stop(self):
         # brake now, then release (no holding); cuts any running command, also from another task.
         if not self._ready:
-            self._gen += 1  # still cuts a running gripper command (it stops M4 itself)
+            self._gen += 1  # still cuts a running gripper command (it stops the gripper motor itself)
             return
         gen = self._claim()
         self._goal = None
@@ -1269,7 +1278,7 @@ class VisionBot:
         self._moving = False
         self._goal = None
         if self._md is not None:
-            self._m4_off()
+            self._grip_off(self.grip_port)
             try:
                 self._md.stop(_BOTH)
             except Exception:
@@ -1277,18 +1286,50 @@ class VisionBot:
 
     # ------------------------------------------------------------------ gripper (Q8, Q9)
 
-    def _m4_off(self):
-        # M4 is driven by two ESP32 pins (vbot_mdv2.py): drive them low first, without I2C, so the gripper
-        # stops even when the driver bus is down; then the normal stop (I2C register) as well.
+    def _grip_port_of(self, p):
+        for name, port in (('M1', M1), ('M2', M2), ('M3', M3), ('M4', M4)):
+            if p == port or p == name or p == name.lower():
+                return port
+        raise ValueError('VisionBot: cổng càng phải là M1, M2, M3 hoặc M4')
+
+    def setup_gripper(self, port=M3):
+        # Port of the gripper motor: M1..M4 or 'M1'..'M4'; M3 when never called. Needs no setup() and runs no
+        # motor. Another port cuts the running gripper command and forgets the gripper state.
+        port = self._grip_port_of(port)
+        if port == self.grip_port:
+            return
+        if self._moving and self._grip_cmd == self._gen:   # a gripper command is running (not a wheel command)
+            self._gen += 1
+            self._moving = False
+            self._motion_end = _ms()
+            if self._ready:
+                try:
+                    self._md.stop(_BOTH)  # it may still be braking the wheels
+                except OSError:
+                    pass
+        if self._grip_owner is not None:
+            self._grip_owner = None
+            self._grip_off(self.grip_port)
+        self.grip_port = port
+        self.grip_state = None
+
+    def _grip_off(self, port):
+        # M3/M4 are two ESP32 pins (vbot_mdv2.py): drive them low first, without I2C, so the gripper stops even
+        # when the driver bus is down; then the normal stop (I2C register). M1/M2 only stop through that
+        # register, so a failed write is tried again.
         md = self._md
         try:
-            md._stop_esp(_GRIP_PORT)
+            md._stop_esp(port)
         except Exception:
             pass
-        try:
-            md.stop(_GRIP_PORT)
-        except Exception:
-            pass
+        for _ in range(3):
+            try:
+                md.stop(port)
+                return
+            except Exception:
+                time.sleep_ms(5)
+        if port in (M1, M2):
+            _say('không tắt được động cơ càng vì mất kết nối với mạch động cơ: tắt nguồn robot')
 
     def _hw(self):
         # motor driver and IMU without the full setup (the gripper works before "khởi tạo Vision Bot")
@@ -1331,17 +1372,18 @@ class VisionBot:
         return True
 
     async def gripper(self, action):
-        # 'open' / 'close' the gripper on M4; waits until done (Q8, Q9, Q14).
+        # 'open' / 'close' the gripper on self.grip_port; waits until done (Q8, Q9, Q14).
         # Stops the wheels first and waits until the robot stands still. Runs until the accelerometer says the
         # gripper is pressing (2 windows of 100 ms under 0.009 g), 3.5 s at most. Calling the state it is
         # already in gives one short squeeze. Returns True when done, False when cut by stop() or a new command.
         if action not in ('open', 'close'):
             raise ValueError('VisionBot: càng chỉ có open (mở) hoặc close (đóng)')
         p = self.p
-        s = 1 if action == 'open' else -1
+        s = -1 if action == 'open' else 1   # duty sign: - opens, + closes
         self._hw()
         md = self._md
         gen = self._claim()
+        self._grip_cmd = gen
         if self._ready:
             self._goal = None
             try:
@@ -1359,14 +1401,16 @@ class VisionBot:
                 return False
         duty = int(s * p['grip_duty'])
         t0 = _ms()
-        if self.grip_state == action:
+        same = self.grip_state == action
+        self.grip_state = None  # unknown until done: the app's Stop (Ctrl-C) or an error may end the run half way
+        if same:
             why = await self._grip_run(gen, duty, p['grip_nudge_ms'], False)
             why = 'nudge' if why == 'time' else why
         elif self._imu is None:
             if not self._grip_warned:
                 self._grip_warned = True
                 _say('không thấy cảm biến góc, càng chạy theo thời gian (không tự dừng khi kẹp vật)')
-            why = await self._grip_run(gen, duty, p['grip_open_ms'] if s > 0 else p['grip_close_ms'], False)
+            why = await self._grip_run(gen, duty, p['grip_open_ms' if action == 'open' else 'grip_close_ms'], False)
             why = 'timed' if why == 'time' else why
         else:
             why = await self._grip_run(gen, duty, p['grip_max_ms'], True)
@@ -1385,8 +1429,10 @@ class VisionBot:
         return True
 
     async def _grip_run(self, gen, duty, max_ms, detect):
-        # run M4 at duty until max_ms ('time'), a stall ('gripped', detect only) or a cut ('cut'). M4 always ends off.
+        # run the gripper motor at duty until max_ms ('time'), a stall ('gripped', detect only) or a cut ('cut').
+        # The motor always ends off.
         p = self.p
+        port = self.grip_port
         md = self._md
         imu = self._imu
         filt = False
@@ -1401,7 +1447,7 @@ class VisionBot:
                 except OSError:
                     detect = False
             self._grip_owner = gen
-            md.set_motors(_GRIP_PORT, duty)
+            md.set_motors(port, duty)
             t0 = _ms()
             w0 = None
             errs = 0
@@ -1445,10 +1491,10 @@ class VisionBot:
                     else:
                         low = 0
         finally:
-            # A newer gripper command may already own M4 (two tasks, no setup yet): leave it running then.
+            # A newer gripper command may already own the motor (two tasks, no setup yet): leave it running then.
             if self._grip_owner in (gen, None):
                 self._grip_owner = None
-                self._m4_off()
+                self._grip_off(port)
             if filt and self._grip_owner is None:
                 try:
                     imu.set_filter(True)
@@ -1505,9 +1551,9 @@ def stop_all():
 # ---------------------------------------------------------------------- app Stop button: cut the motors at Ctrl-C
 #
 # The app's Stop sends Ctrl-C (0x03). The KeyboardInterrupt ends the firmware's run_loop() ("App stopped"), and
-# from then on no code of the program runs any more: the MDV2 driver keeps the last wheel command and M3/M4 keep
-# their ESP32 PWM. The driver has no timeout register (vbot_mdv2.py, visionbot_espcam/mdv2_rev_f.py), so the only
-# sure place to stop them is the unwinding of that run_loop() call. Programs (blocks and hand written) do
+# from then on no code of the program runs any more: the MDV2 driver keeps the last wheel and M1/M2 command and
+# M3/M4 keep their ESP32 PWM. The driver has no timeout register (vbot_mdv2.py, visionbot_espcam/mdv2_rev_f.py),
+# so the only sure place to stop them is the unwinding of that run_loop() call. Programs (blocks and hand written) do
 # `from vbot import *` then `from yolo_uno import *` and end with run_loop(main()): vbot replaces
 # yolo_uno.run_loop by the wrapper below at import, and exports the wrapper too (for the opposite import order).
 # Reasons and the robot check: docs/step2-sensors.md, "Nút dừng của app".
@@ -1526,7 +1572,7 @@ def _halt_motors():
     try:
         for _ in range(3):
             try:
-                robot.stop_now()  # M4 off (ESP32 pins first), E1 E2 off, every command cut
+                robot.stop_now()  # gripper motor off (M3/M4: ESP32 pins first), E1 E2 off, every command cut
                 md = robot._md
                 if md is not None:
                     # then brake the wheels 150 ms like robot.stop(), so a fast robot does not roll on, and release
@@ -1539,6 +1585,8 @@ def _halt_motors():
                         md.stop(_BOTH)
                     except Exception:
                         pass
+                # a program run again without a reset starts on M3 unless it has its own gripper setup block
+                robot.setup_gripper(_GRIP_DEFAULT)
                 break
             except KeyboardInterrupt:
                 pass  # raised before kbd_intr(-1) took effect: stop again

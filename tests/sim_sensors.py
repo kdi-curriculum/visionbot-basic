@@ -8,9 +8,11 @@ the thresholds still have to be measured on the robot (tools/run_tests.py --step
 """
 import asyncio
 import contextlib
+import importlib.util
 import os
 import sys
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,7 +70,7 @@ async def t_grip_stops_wheels_first(out):
     orig = S.FakeDriver.set_motors
 
     def spy(self, mask, speed):
-        if mask & 8 and speed:
+        if mask & S.PLANT.grip_port and speed:
             seen.append((abs(S.PLANT.w[0]), abs(S.PLANT.w[1]), list(S.PLANT.u)))
         return orig(self, mask, speed)
 
@@ -103,11 +105,11 @@ async def t_grip_cut_by_stop(out):
     await r.setup()
     task = asyncio.create_task(r.gripper('open'))
     await asyncio.sleep_ms(900)
-    assert S.PLANT.grip_u > 0
+    assert S.PLANT.grip_u < 0       # opening
     t0 = ms()
     await r.stop()
     await asyncio.sleep_ms(5)
-    assert S.PLANT.grip_u == 0, 'M4 still on after stop()'
+    assert S.PLANT.grip_u == 0, 'gripper still on after stop()'
     res = await task
     assert res is False and r.grip_state is None and S.PLANT.filter_on, (res, r.grip_state)
     # before setup too
@@ -124,7 +126,7 @@ async def t_grip_cut_by_stop(out):
     vbot.robot = r
     vbot.stop_all()
     assert S.PLANT.grip_u == 0 and (await task) is False
-    return 'M4 tắt sau %d ms' % (ms() - t0)
+    return 'càng tắt sau %d ms' % (ms() - t0)
 
 
 async def t_grip_no_imu(out):
@@ -158,6 +160,265 @@ async def t_grip_bad_action(out):
     except ValueError:
         return ''
     raise AssertionError('no error for a wrong action')
+
+
+# ---------------------------------------------------------------- gripper port (M1..M4)
+
+PORTS = (('M1', vbot.M1), ('M2', vbot.M2), ('M3', vbot.M3), ('M4', vbot.M4))
+
+
+@contextlib.contextmanager
+def motor_writes():
+    # every non zero duty sent to the driver, in order: [(port mask, duty)]
+    seen = []
+    orig = S.FakeDriver.set_motors
+
+    def spy(self, mask, speed):
+        if speed:
+            seen.append((mask, speed))
+        return orig(self, mask, speed)
+
+    S.FakeDriver.set_motors = spy
+    try:
+        yield seen
+    finally:
+        S.FakeDriver.set_motors = orig
+
+
+def all_off():
+    return not any(S.PLANT.out.values())
+
+
+async def t_grip_default_m3(out):
+    r = S.new_robot()
+    with motor_writes() as seen:
+        assert await r.gripper('open') and S.PLANT.grip_pos == 1.0
+        assert await r.gripper('close') and S.PLANT.grip_pos == 0.0
+    assert r.grip_port == vbot.M3 == 4
+    assert seen == [(vbot.M3, -60), (vbot.M3, 60)], seen
+    assert all_off()
+    return 'M3, mở duty -60, đóng +60'
+
+
+async def t_grip_each_port(out):
+    for name, port in PORTS:
+        for arg in (port, name, name.lower()):
+            r = S.new_robot()
+            r.setup_gripper(arg)
+            assert r.grip_port == port, (arg, r.grip_port)
+        for block_first in (True, False):
+            r = S.new_robot()
+            S.PLANT.grip_port = port
+            with motor_writes() as seen:
+                if block_first:
+                    r.setup_gripper(port)
+                    assert r._md is None, 'setup_gripper() started the hardware'
+                    await r.setup()
+                else:
+                    await r.setup()
+                    r.setup_gripper(port)
+                assert not seen, seen
+                assert await r.gripper('open') and S.PLANT.grip_pos == 1.0
+                assert await r.gripper('close') and S.PLANT.grip_pos == 0.0
+            assert r.grip_port == port and seen == [(port, -60), (port, 60)], (name, block_first, seen)
+            assert all_off()
+    return 'M1..M4: chỉ cổng đã chọn chạy, khối càng trước hay sau khởi tạo robot'
+
+
+async def t_grip_stop_each_port(out):
+    for name, port in PORTS:
+        for how in ('stop', 'stop_all', 'move'):
+            for ready in (False, True):
+                r = S.new_robot()
+                if ready or how == 'move':
+                    await r.setup()
+                S.PLANT.grip_port = port
+                r.setup_gripper(port)
+                task = asyncio.create_task(r.gripper('open'))
+                await asyncio.sleep_ms(900)
+                assert S.PLANT.out[port] == -60, (name, how, S.PLANT.out)
+                if how == 'stop':
+                    await r.stop()
+                elif how == 'move':
+                    await r.move('forward', 30)
+                else:
+                    vbot.robot = r
+                    vbot.stop_all()
+                await asyncio.sleep_ms(5)
+                assert all_off(), (name, how, ready, S.PLANT.out)
+                assert (await task) is False and S.PLANT.filter_on
+                await r.stop()
+    return 'stop(), stop_all(), lệnh di chuyển mới: cổng nào cũng tắt'
+
+
+async def t_grip_change_port_while_running(out):
+    for ready in (False, True):
+        for old, new in ((vbot.M3, vbot.M1), (vbot.M1, vbot.M2), (vbot.M2, vbot.M4), (vbot.M4, vbot.M3)):
+            r = S.new_robot()
+            if ready:
+                await r.setup()
+            r.setup_gripper(old)
+            S.PLANT.grip_port = old
+            task = asyncio.create_task(r.gripper('open'))
+            await asyncio.sleep_ms(900)
+            r.setup_gripper(old)            # the same port again changes nothing
+            await asyncio.sleep_ms(50)
+            assert S.PLANT.out[old] == -60 and not task.done(), S.PLANT.out
+            r.setup_gripper(new)
+            assert all_off() and r.grip_state is None and not r._moving, (S.PLANT.out, r.grip_state)
+            assert (await task) is False and all_off() and S.PLANT.filter_on
+            S.PLANT.grip_port = new
+            assert await r.gripper('close') and r.grip_state == 'close' and S.PLANT.grip_pos == 0.0
+    # a finished gripper state is forgotten on another port, kept on the same one
+    r = S.new_robot()
+    await r.gripper('open')
+    r.setup_gripper('M3')
+    assert r.grip_state == 'open'
+    r.setup_gripper('M1')
+    assert r.grip_state is None
+
+
+async def t_grip_change_port_and_wheels(out):
+    # while the gripper command still brakes the wheels: it is cut, the wheels released, no motor started
+    r = S.new_robot()
+    await r.setup()
+    await r.move('forward', 60)
+    await asyncio.sleep_ms(700)
+    with motor_writes() as seen:
+        task = asyncio.create_task(r.gripper('open'))
+        await asyncio.sleep_ms(50)
+        r.setup_gripper('M1')
+        assert (await task) is False
+    assert not seen and S.PLANT.brake == [False, False] and not r._moving, (seen, S.PLANT.brake)
+    # a wheel command is not cut by the gripper setup
+    await r.gripper('open')
+    await r.move('forward', 50)
+    await asyncio.sleep_ms(500)
+    r.setup_gripper('M2')
+    await asyncio.sleep_ms(500)
+    assert r._moving and abs(S.PLANT.w[0]) > 100, S.PLANT.w
+    await r.stop()
+
+
+async def t_grip_bad_port(out):
+    r = S.new_robot()
+    for bad in ('M5', 'E1', vbot.E1, 0, 3, None):
+        try:
+            r.setup_gripper(bad)
+        except ValueError as e:
+            assert 'cổng càng phải là M1, M2, M3 hoặc M4' in str(e), e
+            continue
+        raise AssertionError('no error for port %r' % (bad,))
+    assert r.grip_port == vbot.M3
+
+
+async def t_grip_m1_m2_off_retries(out):
+    # M1 and M2 only stop through the I2C register: a failed write is tried again, and reported when all fail
+    for port in (vbot.M1, vbot.M2):
+        r = S.new_robot()
+        S.PLANT.grip_port = port
+        r.setup_gripper(port)
+        await r.setup()
+        task = asyncio.create_task(r.gripper('open'))
+        await asyncio.sleep_ms(900)
+        orig = S.FakeDriver.set_motors
+        fails = [2]
+
+        def flaky(self, mask, speed):
+            if mask == port and fails[0]:
+                fails[0] -= 1
+                raise OSError(5)
+            return orig(self, mask, speed)
+
+        S.FakeDriver.set_motors = flaky
+        try:
+            r.stop_now()
+        finally:
+            S.FakeDriver.set_motors = orig
+        assert fails == [0] and all_off(), (fails, S.PLANT.out)
+        assert (await task) is False
+    assert 'tắt nguồn robot' not in out.text()
+    S.PLANT.i2c_fail = True
+    r.stop_now()
+    S.PLANT.i2c_fail = False
+    assert 'tắt nguồn robot' in out.text(), out.text()
+
+
+def load_real_driver(level):
+    # vbot_mdv2.py on fake pins: level[pin] = PWM duty (0..1023) or digital level. As on firmware 2.2, deinit()
+    # leaves the pad as it was and duty() on a stopped PWM raises.
+    class Pin:
+        OUT = 3
+
+        def __init__(self, n, mode=-1, value=None):
+            self.n = n
+            if value is not None:
+                level[n] = value
+
+        def value(self, v):
+            level[self.n] = v
+
+    class PWM:
+        def __init__(self, pin, freq=0, duty=0):
+            self.n = pin.n
+            self.init(freq, duty)
+
+        def init(self, freq=0, duty=0):
+            self.on = True
+            level[self.n] = duty
+
+        def duty(self, d):
+            if not self.on:
+                raise RuntimeError('PWM inactive')
+            level[self.n] = d
+
+        def deinit(self):
+            self.on = False
+
+    class SoftI2C:
+        def __init__(self, **kw):
+            pass
+
+        def writeto(self, addr, data):
+            pass
+
+        def readfrom(self, addr, n):
+            return bytes([0x54])
+
+        def writeto_mem(self, addr, reg, data):
+            pass
+
+    fakes = {'machine': types.SimpleNamespace(Pin=Pin, PWM=PWM, SoftI2C=SoftI2C),
+             'setting': types.SimpleNamespace(SCL_PIN=12, SDA_PIN=11, D2_PIN=5, A3_PIN=4, A6_PIN=13, A7_PIN=14),
+             'micropython': types.SimpleNamespace(const=lambda x: x)}
+    old = {k: sys.modules.get(k) for k in fakes}
+    sys.modules.update(fakes)
+    try:
+        spec = importlib.util.spec_from_file_location('vbot_mdv2_real', os.path.join(S.ROOT, 'vbot_mdv2.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                del sys.modules[k]
+            else:
+                sys.modules[k] = v
+    return mod
+
+
+async def t_driver_m3_m4_reverse(out):
+    level = {}
+    m = load_real_driver(level)
+    assert (m.M1, m.M2, m.M3, m.M4) == (vbot.M1, vbot.M2, vbot.M3, vbot.M4)
+    md = m.MotorDriverV2()
+    on = 613   # 60% of 1023
+    for port, a, b in ((m.M3, 5, 4), (m.M4, 14, 13)):
+        for duty, want in ((-60, (0, on)), (60, (on, 0)), (-60, (0, on))):   # open, close, open
+            md.set_motors(port, duty)
+            assert (level[a], level[b]) == want, (port, duty, level[a], level[b])
+            md._stop_esp(port)      # as robot._grip_off()
+            md.stop(port)
+            assert (level[a], level[b]) == (0, 0), (port, duty, level[a], level[b])
 
 
 # ---------------------------------------------------------------- line
@@ -373,7 +634,7 @@ async def t_sensors_while_driving(out):
 
 
 async def t_grip_overlap(out):
-    # a second gripper command while the first runs: the second one owns M4, reports the truth
+    # a second gripper command while the first runs: the second one owns the motor, reports the truth
     res = []
     for ready in (False, True):
         r = S.new_robot()
@@ -391,7 +652,7 @@ async def t_grip_overlap(out):
 
 
 async def t_grip_off_without_i2c(out):
-    # the driver bus fails while the gripper runs: M4 (ESP32 pins) must still go off
+    # the driver bus fails while the gripper runs: M3 (ESP32 pins) must still go off
     r = S.new_robot()
     await r.setup()
     task = asyncio.ensure_future(r.gripper('open'))
@@ -399,13 +660,16 @@ async def t_grip_off_without_i2c(out):
     S.PLANT.i2c_fail = True
     r.stop_now()
     await asyncio.sleep_ms(20)
-    assert S.PLANT.grip_u == 0, 'M4 still on'
+    assert S.PLANT.grip_u == 0, 'gripper still on'
     assert (await task) is False
     S.PLANT.i2c_fail = False
 
 
 TESTS = [t_grip_open_close, t_grip_holds_object, t_grip_stops_wheels_first, t_grip_timeout, t_grip_cut_by_stop,
-         t_grip_no_imu, t_grip_low_battery, t_grip_bad_action, t_grip_overlap, t_grip_off_without_i2c, t_line_read_match, t_line_missing, t_sonar_d7d8,
+         t_grip_no_imu, t_grip_low_battery, t_grip_bad_action, t_grip_overlap, t_grip_off_without_i2c,
+         t_grip_default_m3, t_grip_each_port, t_grip_stop_each_port, t_grip_change_port_while_running,
+         t_grip_change_port_and_wheels, t_grip_bad_port, t_grip_m1_m2_off_retries, t_driver_m3_m4_reverse,
+         t_line_read_match, t_line_missing, t_sonar_d7d8,
          t_sonar_reversed_plug, t_sonar_other_pins, t_sonar_missing, t_sonar_range, t_color_led_and_read,
          t_color_learn_and_match, t_color_builtin, t_color_missing, t_sensors_while_driving]
 

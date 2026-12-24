@@ -5,6 +5,7 @@ Chạy (Linux hoặc Windows, cần Python 3.9+ và `pip install bleak`):
     python tools/run_tests.py                       # bước 1: hỏi pin đầy hay yếu, chạy đủ các phần
     python tools/run_tests.py --battery low --only turn,straight
     python tools/run_tests.py --step 2              # bước 2: càng, siêu âm, màu, line
+    python tools/run_tests.py --step 2 --grip-port M4   # càng cắm cổng M4 (mặc định M3)
     python tools/run_tests.py --no-load             # robot đã chạy bench từ lần trước (không nạp lại)
     python tools/run_tests.py --camera              # webcam đo thay thước, mỗi lượt một video (tools/camera.py)
 
@@ -105,6 +106,7 @@ def fmt4(v):
 
 class Bench:
     cam = None          # camera.BenchCamera with --camera
+    grip_port = "M3"    # --grip-port
     _cam_run = False    # the last run() used the camera; cleared by write()
     _sources = ()
 
@@ -362,7 +364,9 @@ class Bench:
     # ---------------------------------------------------------------- step 2 (docs/step2-sensors.md)
 
     async def grip(self):
-        say("\n=== Càng kẹp M4 tự dừng khi bị ghì (Q8, Q9: ngưỡng rung tạm 0,009 g, 2 cửa sổ 100 ms, tối đa 3,5 giây) ===")
+        say("\n=== Càng kẹp (cổng %s) tự dừng khi bị ghì (Q8, Q9: ngưỡng rung tạm 0,009 g, 2 cửa sổ 100 ms, "
+            "tối đa 3,5 giây) ===" % self.grip_port)
+        await self.cmd("grip port " + self.grip_port, 10)
         say("Robot đứng yên trên sàn, không chạm vào robot trong lúc càng chạy (tay chạm làm rung, sai số đo).")
         steps = [("open", "mở", "Càng có mở hết không"), ("close", "đóng", "Càng có khép hết không"),
                  ("open", "mở", "Càng có mở hết không"), ("open", "mở lần nữa (đang mở: chỉ siết một nhịp)", "Càng có đứng yên, chỉ siết nhẹ không"),
@@ -467,6 +471,7 @@ async def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--battery", choices=["full", "low"], help="full: pin đầy khoảng 8 V; low: pin yếu khoảng 6,8 V")
     ap.add_argument("--step", type=int, choices=[1, 2], default=1, help="1: chuyển động (mặc định); 2: càng, siêu âm, màu, line")
+    ap.add_argument("--grip-port", choices=["M1", "M2", "M3", "M4"], default="M3", help="cổng động cơ càng (mặc định M3)")
     ap.add_argument("--only", help="các phần, cách nhau dấu phẩy: " + ",".join(SECTIONS + SECTIONS2))
     ap.add_argument("--name", default="ohstem", help="tên BLE của robot bắt đầu bằng (mặc định ohstem)")
     ap.add_argument("--address", help="địa chỉ BLE, nếu không muốn quét")
@@ -501,6 +506,7 @@ async def main(argv):
     w.writeheader()
     b = Bench(link, w, fh, battery, getattr(dev, "name", "") or "", os.path.join(a.out, "trace_" + stamp))
     b.cam = cam
+    b.grip_port = a.grip_port
     try:
         if not a.no_load:
             say("Nạp lõi chuyển động vào RAM robot (không ghi main.py; tắt robot là mất)...")
