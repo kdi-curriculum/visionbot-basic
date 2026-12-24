@@ -20,6 +20,7 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 VT = [0.0]          # virtual time (s)
 I2C_COST_S = 0.0004  # one I2C transfer on the robot (100 kHz driver bus) takes roughly this long
@@ -71,6 +72,9 @@ TICKS = 1152
 LSB = 32.8
 
 
+MPU_POWER_ON = {0x6B: 0x40, 0x1A: 0x00, 0x1B: 0x00}   # asleep, no filter, +-250 deg/s
+
+
 class Plant:
     """Two wheels (driver index 0 = E1 = left, 1 = E2 = right, right mounted mirrored) and the robot body."""
 
@@ -111,6 +115,12 @@ class Plant:
         self.shake_until = 0
         self.sign = [1, -1]
         self.i2c_fail = False
+        # power / cable faults (tests/sim_recovery.py)
+        self.md_off_until = 0        # virtual us: the motor driver does not answer before this
+        self.volts = None            # what battery() reads (None: 7.8 x battery)
+        self.imu_off_until = 0       # virtual us: the MPU6050 does not answer before this
+        self.imu_stuck = False       # the gyro returns one value whatever is written to it
+        self.mpu = dict(MPU_POWER_ON)  # MPU6050 configuration registers
         # gripper on M4 (rnd/README.md 13/10: + opens; open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash)
         self.grip_u = 0.0
         self.grip_pos = 0.0          # 0 closed .. 1 open
@@ -121,6 +131,14 @@ class Plant:
         self.grip_vib = 0.0          # current accelerometer std (g)
         self.grip_stall_ms = 0.0     # time spent pressing at an end
         self.filter_on = True
+
+    def md_down(self):
+        return self.i2c_fail or sim_us() < self.md_off_until
+
+    def imu_power_cut(self):
+        # a power glitch: the chip comes back asleep and unconfigured
+        self.mpu = dict(MPU_POWER_ON)
+        self.filter_on = False
 
     def step(self):
         now = sim_us()
@@ -243,12 +261,14 @@ def _idx(mask):
 
 class FakeDriver:
     def __init__(self):
-        pass
+        i2c_cost()
+        if PLANT.md_down():
+            raise RuntimeError('Motor driver not found')   # what vbot_mdv2.py raises
 
     def set_motors(self, mask, speed):
         i2c_cost()
         PLANT.step()
-        if PLANT.i2c_fail:
+        if PLANT.md_down():
             raise OSError(5)
         speed = max(-100, min(100, int(speed)))
         for i in _idx(mask):
@@ -264,7 +284,7 @@ class FakeDriver:
         # like the driver register: duty x 10, M1/M2/E1/E2 only
         i2c_cost()
         PLANT.step()
-        if PLANT.i2c_fail:
+        if PLANT.md_down():
             raise OSError(5)
         duty = round(max(-100.0, min(100.0, duty)) * 10) / 10
         for i in _idx(mask):
@@ -284,7 +304,9 @@ class FakeDriver:
 
     def battery(self):
         i2c_cost()
-        return round(7.8 * PLANT.battery, 1)
+        if PLANT.md_down():
+            raise OSError(19)
+        return round(7.8 * PLANT.battery, 1) if PLANT.volts is None else PLANT.volts
 
     def brake(self, mask=63):
         i2c_cost()
@@ -299,26 +321,46 @@ class FakeDriver:
     def get_encoder(self, motors=63):
         i2c_cost(2)
         PLANT.step()
-        if PLANT.i2c_fail:
+        if PLANT.md_down():
             raise OSError(5)
         return [int(PLANT.th[0] * TICKS / 360), int(PLANT.th[1] * TICKS / 360)]
 
 
-class FakeImu:
-    def __init__(self):
+import fake_machine  # noqa: E402
+fake_machine.install(sim_us, _advance_us, i2c_cost)
+
+import vbot_imu as real_imu  # noqa: E402  (the real driver, on the fake register file below)
+
+
+class ImuBus:
+    def __init__(self, scl=None, sda=None, freq=400000):
         pass
 
+    def writeto_mem(self, addr, reg, data):
+        i2c_cost()
+        if sim_us() < PLANT.imu_off_until:
+            raise OSError(19)
+        PLANT.mpu[reg] = data[0]
+        if reg == 0x1A:
+            PLANT.filter_on = bool(data[0])
+
+
+real_imu.SoftI2C = ImuBus
+
+
+class FakeImu(real_imu.Mpu6050):
+    # configuration goes through the real driver, the readings come from the model
     def gyro_z_raw(self):
         i2c_cost(0.3)
         PLANT.step()
+        if sim_us() < PLANT.imu_off_until:
+            raise OSError(19)
+        if PLANT.imu_stuck or PLANT.mpu[0x6B] & 0x40:
+            return 0
         noise = random.gauss(0, PLANT.noise)
         if sim_us() < PLANT.shake_until:
             noise += random.gauss(0, 200)
         return int(round(-PLANT.rot * LSB + PLANT.bias + noise))
-
-    def set_filter(self, on):
-        i2c_cost()
-        PLANT.filter_on = bool(on)
 
     def accel_raw(self):
         i2c_cost(0.6)
@@ -330,10 +372,6 @@ class FakeImu:
 
 sys.modules['vbot_mdv2'] = types.SimpleNamespace(MotorDriverV2=FakeDriver)
 sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB, ACCEL_LSB_PER_G=16384)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fake_machine  # noqa: E402
-fake_machine.install(sim_us, _advance_us, i2c_cost)
-
 import vbot  # noqa: E402
 import vbot_sensors  # noqa: E402
 

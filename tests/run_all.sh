@@ -83,6 +83,7 @@ run sim_blocks_ohstem "$PY" tests/sim_blocks.py --ohstem
 
 # 3. Simulations of the Python library and the bench
 run sim_motion "$PY" tests/sim_motion.py
+run sim_recovery "$PY" tests/sim_recovery.py
 run sim_sensors "$PY" tests/sim_sensors.py
 run sim_bench "$PY" tests/sim_bench.py
 run sim_app_stop "$PY" tests/sim_app_stop.py

@@ -46,7 +46,7 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 
 ### Càng kẹp (Q8, Q9, Q14)
 
-1. Tạo driver và IMU nếu chưa có, không cần khối khởi tạo; không tự hiệu chỉnh cảm biến góc (càng không cần).
+1. Tạo driver và IMU nếu chưa có, không cần khối khởi tạo; không tự hiệu chỉnh cảm biến góc (càng không cần). Mạch động cơ không trả lời thì thử lại khoảng 1 giây rồi dừng chương trình với `không thấy mạch động cơ` (24/12, `docs/step1-motion-core.md`).
 2. Robot đang chạy (lệnh chạy mãi, `set_wheels`) thì lệnh càng thay lệnh đó: phanh hai bánh 150 ms, nhả, chờ encoder hai bánh đổi dưới 2 độ trong 100 ms (tối đa 1 giây).
 3. Chạy M4 ở 60% (+ mở, - đóng, `rnd/README.md`). Tắt bộ lọc 44 Hz của MPU6050 trong lúc đo vì ngưỡng 0,009 g đo ở chế độ không lọc (`main_ble.py` `kep()`), xong thì bật lại.
 4. Bỏ qua 600 ms đầu, rồi đọc gia tốc kế liên tục (nhường task khác sau mỗi lần đọc), mỗi cửa sổ 100 ms tính độ lệch chuẩn của độ lớn gia tốc. Hai cửa sổ liên tiếp dưới 0,009 g thì tắt M4. Tối đa 3,5 giây thì tắt và in `VisionBot: càng chạy hết 3.5 giây mà chưa thấy bị ghì`.

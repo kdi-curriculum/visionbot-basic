@@ -21,11 +21,16 @@ class Mpu6050:
     def __init__(self, addr=MPU_ADDR):
         self.addr = addr
         self.i2c = SoftI2C(scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=400000)
-        self.i2c.writeto_mem(addr, 0x6B, b'\x00')  # wake up
-        self.set_filter(True)
-        self.i2c.writeto_mem(addr, 0x1B, b'\x10')  # gyro +-1000 deg/s
+        self.configure()
         self._buf2 = bytearray(2)
         self._buf6 = bytearray(6)
+
+    def configure(self):
+        # Every register we rely on. Also called at each setup(): after a power glitch the chip is asleep again
+        # (reg 0x6B = 0x40) with its filter and range reset, and returns a constant reading.
+        self.i2c.writeto_mem(self.addr, 0x6B, b'\x00')  # wake up
+        self.set_filter(True)
+        self.i2c.writeto_mem(self.addr, 0x1B, b'\x10')  # gyro +-1000 deg/s
 
     def set_filter(self, on):
         # on: 44 Hz low pass (driving). off: no filter (gripper stall detection in step 2 uses this mode).

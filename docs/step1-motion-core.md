@@ -12,6 +12,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`vbot_mdv2.py`](../vbot_mdv2.py) | Driver động cơ V2, chép từ `visionbot_espcam/mdv2.py` nhánh `fix/motion-control` (13293a1). Chỉ đổi phần import: không cần `constants.py` và `utility.translate` của Thuận, nên chạy được khi chưa cài thư viện của Thuận. Hằng cổng (`E1`, `M4`...) là số nguyên thường, không dùng `const()` |
 | [`vbot_imu.py`](../vbot_imu.py) | Đọc MPU6050 tối giản: gyro Z và gia tốc kế, đặt lọc 44 Hz, thang ±1000 độ/giây như `rnd/tools/main_ble.py` |
 | [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
+| [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (13 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
@@ -92,9 +93,18 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 
 **Lỗi I2C (sau review 21/12).** Một lần ghi I2C lỗi (dây lỏng) làm lệnh đang chạy kết thúc: tắt động cơ, in `VisionBot: dừng vì lỗi kết nối với mạch động cơ (...)`, lệnh trả `False`, `last_result` là `i2c`. Không ném lỗi vào chương trình HS.
 
-**Chạy lại chương trình không reset.** Task đọc góc nền báo "còn sống" mỗi vòng; `setup()` thấy nó ngừng quá 0,5 giây thì tạo task mới, và bật lại bộ lọc 44 Hz của MPU6050 (lệnh càng bị cắt giữa chừng có thể để tắt).
+**Chạy lại chương trình không reset.** Task đọc góc nền báo "còn sống" mỗi vòng; `setup()` thấy nó ngừng quá 0,5 giây thì tạo task mới, và ghi lại cấu hình MPU6050 (kể cả bộ lọc 44 Hz mà lệnh càng bị cắt giữa chừng có thể để tắt).
 
 **Khởi tạo (Q5).** `setup()` tạo driver, đặt chiều bánh phải ngược bánh trái (theo bên, không theo cổng), hiệu chỉnh gyro 1 giây với LED vàng (`neopix.show(0, ...)` của `yolo_uno`), xong thì LED xanh 0,2 giây. Trong lúc hiệu chỉnh mà robot bị động (độ lệch chuẩn gyro từ 0,5 độ/giây hay dao động từ 4 độ/giây) thì in nhắc, LED đỏ, hiệu chỉnh lại (tối đa 4 lần). Khi robot đứng yên quá 0,5 giây giữa các lệnh, thư viện tự theo dõi độ lệch gyro và không cộng phần nhiễu nhỏ hơn 0,5 độ/giây vào góc. Chưa gọi `setup()` mà gọi lệnh di chuyển thì in `VisionBot: chưa có khối khởi tạo, tự khởi tạo (bánh trái E1, bánh phải E2)` rồi tự khởi tạo.
+
+**Khởi tạo khi có trục trặc (24/12).** Robot 24/12 in `cảm biến góc hỏng (số đọc không cập nhật)` rồi `lỗi kết nối với mạch động cơ ([Errno 19] ENODEV)`. Nhiều khả năng do sụt nguồn hay giắc lỏng, **chưa xác nhận**. Phần mềm không chữa được mất nguồn; `setup()` chỉ hồi phục được khi nguồn đã có lại và báo rõ khi chưa. **Phần này mới kiểm trên mô phỏng (`tests/sim_recovery.py`), chưa chạy trên robot.**
+
+- **Mạch động cơ không trả lời:** thử lại trong khoảng 1 giây (`_MD_WAIT_MS`). Vẫn không được thì in `VisionBot: không thấy mạch động cơ, kiểm công tắc nguồn, pin và dây cắm rồi chạy lại (...)` và dừng chương trình (`RuntimeError`). Áp dụng cho `setup()`, lệnh tự khởi tạo và càng khi chưa khởi tạo. Ở hai chỗ sau cùng này lệnh không trả `False` như lỗi giữa chừng.
+- **Cảm biến góc:** mỗi lần `setup()` ghi lại đủ cấu hình MPU6050 (đánh thức, lọc 44 Hz, thang ±1000 độ/giây), kể cả khi đối tượng còn từ lần chạy trước: chip vừa mất điện sẽ ngủ và trả số không đổi. Cảm biến chưa trả lời thì thử 3 lần. Lúc hiệu chỉnh mà số đứng im hay không đọc được thì cấu hình lại và đo lại một lần rồi mới bỏ.
+- **Pin:** `setup()` đọc `battery()` của MDV2. Dưới 3 V: in cảnh báo công tắc nguồn tắt hoặc chưa cắm pin. Dưới 6,5 V: in cảnh báo pin yếu. Cả hai kèm số V, không chặn chương trình; đọc lỗi thì bỏ qua. Ngưỡng 6,5 V nằm dưới mức pin yếu 6,8 V của Q15/Q18, là mức thư viện vẫn phải chạy.
+- **Dừng app giữa lúc khởi tạo:** `stop_now()` bỏ cờ "đang khởi tạo", để lần chạy sau (không reset) không chờ mãi.
+- **Quay bằng encoder mà mất mạch động cơ:** đếm quá 20 lỗi thì dừng với `dừng vì mất kết nối với mạch động cơ` như ba vòng điều khiển kia (trước đó lệnh chạy mãi).
+- **Chưa làm:** đánh thức lại cảm biến góc khi nó đứng số **giữa lúc đang chạy**. Vẫn chuyển sang encoder như cũ tới lần `setup()` sau, vì trong lúc chip ngủ không biết robot đã quay bao nhiêu và gyro cần thời gian khởi động lại.
 
 ## Câu kĩ thuật tự chốt
 
