@@ -28,12 +28,14 @@ import vbot  # noqa: E402
 LIGHT = {'run_left': 17.6, 'run_right': 21.7, 'kp_run': 0.05, 'boost_ki': 0.01, 'kpw': 1.0}
 
 
-def robot24(P, delay=0.01, gain=1.0, friction=(5.7, 12.1), tau=0.3, battery=7.8):
-    # gain: factor on both motors; friction: % (a heavier robot or a rougher floor); battery: volts
+def robot24(P, delay=0.01, gain=1.0, friction=(5.7, 12.1), tau=0.3, battery=7.8, tau_brake=None):
+    # gain: factor on both motors; friction: % (a heavier robot or a rougher floor); battery: volts; tau_brake: s, an
+    # assumption (not measured) of how fast a braked wheel slows down, None: as tau
     P.gain = (26.0 * gain, 31.0 * gain)
     P.kinetic = list(friction)
     P.stiction = [max(15.0, friction[0] + 3), max(18.0, friction[1] + 3)]
     P.tau = tau
+    P.tau_brake = tau_brake
     P.delay_s = delay
     P.battery = battery / 7.8
     P.tau_lin = P.tau_yaw = P.tau_one = 0.0
@@ -140,7 +142,8 @@ async def straight(cm, speed, cls=None, params=None, direction='forward', **plan
     rows = [(x[0] - t0,) + x[1:] for x in rows if x[0] >= t0]
     s = 1 if direction == 'forward' else -1
     rows = [(t, s * a, s * b, h, s * u, s * w) for t, a, b, h, u, w in rows]
-    return {'ok': ok, 'rows': rows, 'ms': ms, 'cm': s * S.PLANT.x, 'side': S.PLANT.y, 'result': r.last_result}
+    return {'ok': ok, 'rows': rows, 'ms': ms, 'cm': s * S.PLANT.x, 'side': S.PLANT.y, 'result': r.last_result,
+            'end_decel': r.p['end_decel']}
 
 
 def speeds(rows, t0, t1, width=80):
@@ -252,7 +255,8 @@ def smooth_and_stopped(m, speed, cm):
         bad.append(m['result'])
     # cruise: after the start (2 s: at speed 10 a robot far from the model needs that long to settle) to where
     # the slow down begins; shorter moves are judged by t_robots_cruise
-    t1 = end - 600 - want / 600 * 1000
+    # (the planned slow down of the end is not a swing: it lasts want / end_decel; 600 as before for the old law)
+    t1 = end - 600 - want / min(m['end_decel'], 600) * 1000
     if t1 - 2000 >= 600:
         lo, hi = speed_range(rows, 2000, t1)
         if (hi - lo) > 0.2 * want:

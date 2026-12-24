@@ -139,9 +139,9 @@ class VisionBot:
             'v_min': 30.0,         # wheel deg/s on the final approach (turns, turn_wheel)
             # end of a straight move (and of an encoder turn): the reference slows to v_end end_deg before the target
             # and the wheels are braked when the coast left (speed x coast_s) reaches it; never pushed back
-            'v_end': 100.0,        # wheel deg/s
-            'end_deg': 45.0,       # wheel deg
-            'end_decel': 600.0,    # wheel deg/s^2
+            'v_end': 75.0,         # wheel deg/s
+            'end_deg': 25.0,       # wheel deg
+            'end_decel': 300.0,    # wheel deg/s^2
             'coast_s': 0.08,       # s: wheel degrees a braked wheel still turns, per deg/s of its speed
             # smoother wheels (22/12, tests/sim_smooth.py): smooth 0 = the old controller (_wheel_out_v1)
             'smooth': 1,
