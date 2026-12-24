@@ -14,7 +14,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
 | [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (16 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
-| [`tests/sim_drive.py`](../tests/sim_drive.py) | Đi thẳng trên mô hình robot khớp theo trace 24/12: không dao động, không giật lùi cuối lệnh, sai quãng, quay, tốc độ thấp, lệnh phanh lỗi (12 bài, 24/12) |
+| [`tests/sim_drive.py`](../tests/sim_drive.py) | Đi thẳng trên mô hình robot khớp theo trace 24/12: không dao động, không giật lùi cuối lệnh, sai quãng, quay, tốc độ thấp, lệnh phanh lỗi, dừng êm của đi theo giây và `stop()` (24 bài, 24/12) |
 | [`tests/sim_debug.py`](../tests/sim_debug.py) | `turn_wheel()` và `battery()` trên mô phỏng kê bánh (24/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
@@ -45,10 +45,10 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 | `setup(left, right)` | khởi tạo Vision Bot bánh trái [E1] bánh phải [E2] | có (khoảng 1,2 giây) | |
 | `move_distance(dir, cm, speed)` | di chuyển [tới/lùi] [30] cm tốc độ 50 | có | `True` khi tới đích; `False` khi bị cắt, bị chặn, hết giờ |
 | `turn_angle(dir, deg, speed)` | quay [trái/phải] [90] độ tốc độ 50 | có | như trên; `False` cả khi còn sai quá 2 độ sau 8 xung chốt |
-| `move_time(dir, s, speed)` | di chuyển [...] tốc độ 50 trong [2] giây | có | `True` khi hết giờ bình thường |
+| `move_time(dir, s, speed)` | di chuyển [...] tốc độ 50 trong [2] giây | có (thêm đoạn giảm tốc khi đi tới, lùi nhanh hơn 130 độ bánh/giây) | `True` khi hết giờ bình thường |
 | `move(dir, speed)` | di chuyển [...] tốc độ 50 | không | |
 | `set_wheels(l, r)` | bánh trái [_] bánh phải [_] | không | hai số 0 thì phanh rồi nhả |
-| `stop()` | dừng | có (150 ms phanh) | |
+| `stop()` | dừng | có (giảm tốc nếu đang đi thẳng nhanh, rồi 150 ms phanh) | |
 | `distance()`, `angle()` | quãng đường đã đi (cm), góc quay của robot (độ) | | số, làm tròn 0,1 |
 | `reset_distance_angle()` | đặt lại quãng đường và góc về 0 | | |
 | `turn_wheel(wheel, dir, revs, speed=30)` | quay bánh [trái/phải/cả hai] [tới/lùi] [10] vòng tốc độ [30] | có | `True` khi mọi bánh đã chọn dừng lệch không quá 5 độ; `False` khi bị cắt, bị chặn, hết giờ, mất I2C, lệch hơn (`inexact`) |
@@ -79,11 +79,23 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 
 **Dừng cuối lệnh đi thẳng (sửa 24/12, lỗi L9 "giật khi dừng").** Trước đó tham chiếu dừng ở đích rồi giữ vị trí bằng lực nhảy bậc hai chiều tới 0,6 giây mới phanh; trên robot bánh giật tới lui. Bây giờ:
 
-- Tham chiếu giảm tốc (`end_decel` 600 độ/giây²) về `v_end` (100 độ bánh/giây) trước đích `end_deg` (45 độ bánh), rồi chạy tiếp quá đích (tối đa 60 độ) để bánh còn thiếu vẫn được đẩy.
+- Tham chiếu giảm tốc (`end_decel` 300 độ/giây²) về `v_end` (75 độ bánh/giây) trước đích `end_deg` (25 độ bánh), rồi chạy tiếp quá đích (tối đa 60 độ) để bánh còn thiếu vẫn được đẩy. Ba số này trước 24/12 chiều là 600, 100, 45: bản chậm hơn, êm hơn đã thử trên robot ở tốc độ 30 (đi 80 cm), cho "ok", rồi thành mặc định.
 - Phanh cả hai bánh khi quãng còn lại ≤ quãng sẽ trôi = `coast_s` (0,08 giây) × tốc độ hai bánh. Không giữ vị trí, không đẩy lùi. Lệnh phanh lỗi I2C thì ngắt điện ngay (thử tối đa 5 lần), không để bánh chạy tiếp hết 150 ms chờ phanh.
 - Quay bằng encoder (khi cảm biến góc hỏng) dừng cùng cách, quãng trôi tính bằng một nửa (lốp bị chà khi quay tại chỗ, đoán, chưa đo).
 - `set_wheels` cho một bánh về 0 khi bánh còn trôi: tham chiếu đi theo bánh tới khi đứng, không kéo ngược lại.
 - Quay bằng cảm biến góc: bánh chạy trước bánh kia quá `turn_sync` thì tạm thả (trước chỉ tham chiếu chờ).
+
+**Dừng êm khi hết giờ và khi gọi `stop()` (24/12, L12).** `move_time` và `stop()` trước đó phanh gấp từ hết tốc độ trong `_finish`: trên mô phỏng bánh giảm tốc tới 3.600 độ/giây² ở tốc độ 30, 5.400 ở tốc độ 50, 9.000 đến 12.000 ở tốc độ 100. Bản đầu của sửa này (giảm điện tuyến tính, vòng hở) làm robot trôi thêm 33 cm ở tốc độ 80, 48 cm ở tốc độ 100 và lệch hướng tới 34 độ, nên đã bỏ. Nay **vòng chạy sẵn có làm việc đó**:
+
+- Hết giờ của `move_time` (đi tới, lùi), hay `stop()` lúc robot đi thẳng nhanh, thì vòng `_run_wheels` hay `_run_cont` hạ **tham chiếu tốc độ** về `v_end` với gia tốc `max(soft_decel, v² / (2 × chỗ))`, `chỗ = soft_deg - soft_lag × v` (độ bánh; động cơ chậm hơn tham chiếu nên robot nhanh thì chừa ít chỗ hơn). Gyro vẫn giữ hướng như lúc đi, `_wheel_out` trừ thêm `soft_ff × gia tốc hãm / gain` ở duty để duty xuống sớm bằng độ trễ của động cơ. Khi tham chiếu tới `v_end` (và bánh xuống gần đó, tối đa `soft_wait_ms`), vòng phanh như cuối `move_distance`.
+- `stop()` gọi từ task khác **không `_claim()`** khi robot đang đi thẳng nhanh: nó đặt `_stop_req` rồi chờ, vòng đang chạy tự giảm tốc, phanh, kết thúc lệnh với `last_result` `stopped`. Lệnh bị cắt trả `False` và `stop()` trả về cùng lúc, sau 0,5 đến 0,8 giây (tốc độ 50), nên khối kế tiếp chạy khi robot đã đứng. Lệnh mới (`_claim()`), `stop_now()` cắt vòng ngay; `move()` hay `set_wheels()` mới (kể cả cùng tốc độ) giữa lúc `stop()` đang giảm hay đang phanh lấy lại lệnh dừng. Vòng chạy không điều khiển bánh quá 100 ms (task của lệnh bị huỷ, không đọc được encoder), hay quá 3 giây vẫn chưa xong, thì `stop()` phanh gấp như cũ.
+- `set_wheels(l, r)` hai bánh khác tốc độ (đang cua): hai bánh giảm cùng thời gian, giữ tỉ lệ tốc độ (60/40 thì đi thêm theo tỉ lệ 1,6), không giữ hướng bằng gyro.
+- Chỉ khi hai bánh quay **cùng chiều** nhanh hơn `soft_dps` (130 độ bánh/giây, tốc độ 10,8 trở lên) và đang được cấp điện (`_drive` trong 200 ms qua). `stop()` lúc robot đứng, hay ngay sau một lệnh vừa xong (đang phanh 150 ms), không cấp điện lại cho bánh.
+- Giữ nguyên phanh hay cắt ngay: `stop_now()` và nút Dừng của app, bánh bị chặn, hết giờ (`timeout`), lỗi I2C, kết thúc `move_distance`, `turn_angle`, `turn_wheel`, `set_wheels(0, 0)` và `move` về 0. Quay tại chỗ theo giây (`move_time('left')`) và `stop()` giữa lúc quay vẫn phanh gấp (giảm êm làm robot quay thêm 58 độ ở tốc độ 30, 136 độ ở tốc độ 50 trên mô phỏng). Bánh bị chặn lúc đang giảm vẫn tắt: vòng kết thúc rồi phanh, nhả. Ghi điện lỗi I2C thì tắt bánh (như mọi vòng đi thẳng), góc quay và encoder đọc đủ lúc giảm.
+- Tham số trong `robot.p`: `soft_stop` (0 tắt, phanh gấp như trước), `soft_dps` 130, `soft_decel` 950 độ/giây², `soft_deg` 300, `soft_lag` 0,18 giây, `soft_ff` 0,17 giây, `soft_wait_ms` 25.
+- Hệ quả cần chừa: robot **trôi thêm** sau khối dừng hay hết giây (xem bảng ở mục "Dừng êm", mô phỏng): tốc độ 30 thêm 3,7 cm so với phanh gấp, tốc độ 50 thêm 9,2 cm, tốc độ 80 thêm 8,7 cm, tốc độ 100 thêm 6,8 cm; trôi tổng cộng ở robot danh định tối đa 12 cm, tệ nhất trong ma trận 14,6 cm. Dừng trước vật cản bằng cảm biến (đợi `sonar_cm() < N` rồi `stop()`) thì chừa khoảng đó. `move_time` và `stop()` lâu hơn đoạn giảm: `move_time('forward', 1, 50)` khoảng 1,74 giây.
+
+**Cái gì đo trên robot, cái gì là mô phỏng (24/12).** Trên robot chỉ chạy `dung_em.py` (bản thử giảm điện vòng hở, nay đã bỏ; ba số `v_end`, `end_decel`, `end_deg` ở trên là của bản đó) ở tốc độ 30: đi 80 cm rồi lùi 2 giây, người chạy nói "ok rồi". Chưa có số terminal, chưa thử tốc độ khác. **Cách giảm tốc trong vòng của bản này chưa chạy trên robot lần nào**, chỉ đã chạy trên mô phỏng với hai giả định chưa đo: trễ 30 ms và `tau_brake` 0,08 giây. Cách đó cùng một vòng với `move_distance` (đã chạy êm trên robot).
 
 **`coast_s` chưa đo trên robot.** Mô phỏng với động cơ phanh tức thì tới phanh rất chậm vẫn sai dưới 1 cm. Nếu robot thật dừng thiếu đều thì giảm `coast_s`, vượt đều thì tăng.
 
@@ -147,6 +159,39 @@ Bản sửa trên mô hình (**chỉ mô phỏng, chưa chạy trên robot**), t
 - Quay bằng cảm biến góc: trong 138 lượt có một lượt 180 độ lệch 2,1 độ (mức ±2), ở trễ 60 ms, `gain` −20%. Bản cũ cũng thỉnh thoảng lệch quá 2 độ trên mô hình (3 trên 966 lượt, bản mới 5 trên 966, lớn nhất 2,4 độ).
 - Tốc độ 1 và 2: ở trễ tới 30 ms bánh đứng dưới 1 giây. Ở trễ 60 ms tốc độ 2 đứng 1,1 giây (**không đạt Q18, bản cũ cũng vậy**; phần xung không sửa lần này).
 
+**Dừng êm (24/12, `tests/sim_drive.py`, 12 bài mới, chỉ mô phỏng).** Mô hình robot 24/12 với `tau_brake` 0,08 giây (giả định), trễ 0 đến 60 ms, `gain` ±20%, pin 6,8 và 8,2 V, ma sát và `tau` khác, tốc độ 10, 30, 50, 80, 100. Gia tốc hãm là mức giảm lớn nhất của tốc độ bánh trung bình giữa hai cửa sổ liên tiếp 75 ms. "Trôi" là quãng robot đi thêm từ lúc hết giờ hay gọi `stop()` tới khi đứng; "hơn phanh gấp" là chênh với `soft_stop` 0 trên cùng robot.
+
+| Tốc độ | Hãm lớn nhất, phanh gấp → mới (độ/giây²) | Trôi, phanh gấp → mới, robot danh định (cm) | Trôi tệ nhất ma trận (cm) | Hướng lệch hơn phanh gấp, tệ nhất (độ) |
+|---|---|---|---|---|
+| 10 | 1.321 → 1.326 (không giảm êm: dưới `soft_dps`) | 0,2 → 0,2 | 0,5 | 0 |
+| 30 | 3.578 → 1.153 | 0,9 → 4,6 | 5,7 (hơn phanh gấp 4,9) | 1,4 |
+| 50 | 5.368 → 1.192 | 1,9 → 11,1 | 13,3 (hơn 11,7) | 3,9 |
+| 80 | 7.929 → 3.961 | 3,4 → 12,1 | 14,6 (hơn 11,0) | 2,9 |
+| 100 | 9.549 → 6.910 | 4,5 → 11,3 | 14,6 (hơn 9,2) | 1,0 |
+
+Hãm lớn nhất tệ nhất ma trận: 1.519 (tốc độ 10), 1.763, 1.613, 5.131, 8.058 (tốc độ 100). Tốc độ 80 và 100 hãm gắt hơn vì giới hạn quãng trôi. Không bánh nào lùi (0 độ ở mọi trường hợp).
+
+| Bài | Kiểm | Kết quả |
+|---|---|---|
+| `t_soft_stop_time` | `move_time` (tiến, lùi) và `stop()` sau `move`, ma trận trên: hãm ≤ 2.000 (tốc độ ≤ 50), 6.000 (80), 8.500 (100); trôi ≤ 15 cm; hơn phanh gấp ≤ 5 cm (30), 14 cm (50); hướng lệch hơn phanh gấp ≤ 2 độ; bánh không lùi quá 3 độ, bánh tắt | đạt, trừ **7 trường hợp hướng lệch hơn mức 2 độ** (lớn nhất 3,9 độ), liệt kê trong `KNOWN_HEADING`, mức giữ nguyên: tốc độ 50 và 80, nhiều nhất ở robot xa mô hình (trễ 60 ms, `gain` 0,8, động cơ chậm `tau` 0,4); robot mô hình gốc (trễ 10 ms) lệch hơn 2,6 độ ở tốc độ 80 |
+| `t_soft_stop_cm` | đi 30 và 100 cm (230 lượt): hãm ≤ 1.700 độ/giây², cộng mọi điều kiện của `t_robots_straight` | đạt. Hãm tối đa theo tốc độ 10 đến 100: 958, 1.135, 1.213, 1.570, 1.570. `main`: tối đa 2.054, hỏng 11 trong 230 lượt |
+| `t_soft_stop_switch` | `soft_stop` 0 trả lại phanh gấp; tốc độ 10 và quay tại chỗ không đổi | đạt |
+| `t_soft_stop_cut` | `stop_now()`, lệnh mới, `stop()` từ task khác, hai `stop()` cùng lúc giữa lúc giảm | bánh tắt ngay; lệnh cũ trả `False`; `stop()` xong sau khoảng 0,6 giây |
+| `t_soft_stop_retarget` | `move()` mới giữa lúc `stop()` giảm; `set_wheels(60, 40)` rồi `stop()` | robot chạy tiếp theo lệnh mới; tỉ lệ hai bánh 1,62 (đặt 1,5) |
+| `t_soft_stop_i2c` | một lần ghi duty lỗi giữa lúc giảm | bánh tắt ngay, lệnh trả `False`, `last_result` `i2c` |
+| `t_soft_stop_blocked` | chặn bánh trái hay phải giữa lúc giảm | lệnh vẫn xong, bánh tắt |
+| `t_soft_stop_tracks` | góc bánh và hướng của thư viện bám mô hình trong lúc giảm | bánh lệch tối đa 4 độ, hướng 0,1 độ, quãng lệch 0,0 cm |
+| `t_soft_stop_idle` | `stop()` lúc đứng, `stop()` trong 150 ms phanh của lệnh trước, `set_wheels(0, 0)` | bánh không bao giờ chạy lại; `set_wheels(0, 0)` vẫn phanh gấp |
+| `t_soft_stop_distance` | `stop()` từ task khác lúc `move_distance` đang chạy | lệnh bị cắt, trôi 4,6 / 11,1 / 11,3 cm ở tốc độ 30 / 50 / 100 (phanh gấp 0,6 / 1,3 / 3,3) |
+| `t_soft_stop_same_move` | `stop()` rồi `move()` cùng tốc độ hay tốc độ khác từ task khác, ở 11 thời điểm (kể cả ngay sau `stop()` và trong 150 ms phanh) | 22 lượt: robot luôn chạy theo lệnh mới |
+| `t_soft_stop_cancelled` | task của lệnh bị huỷ trước hay giữa `stop()` | `stop()` phanh sau khoảng 100 ms, trôi 4,6 và 6,9 cm (trước khi sửa: chờ 3 giây, trôi hơn 1 m) |
+
+Quét thêm khi review (cùng ma trận, tốc độ 20, 40, 60, 70, 90 của `move_time`; 40, 60, 80 của `stop()`; 50, 80 khi lùi; không nằm trong bộ test): trôi tệ nhất 14,7 cm, không bánh nào lùi, hướng lệch hơn phanh gấp tối đa **5,2 độ** (tốc độ 60, động cơ chậm `tau` 0,4), 4,6 độ ở tốc độ 70, 3,0 độ ở tốc độ 40.
+
+Trên `main` (0ac650c): `t_soft_stop_time` hỏng 112 trường hợp, `t_soft_stop_cm` 11 trên 230 lượt, `t_soft_stop_switch` và `t_soft_stop_distance` hỏng; năm bài còn lại cần `_slowing` nên không chạy được. Mức Q18 không đổi. Bài cũ phải đổi vì hành vi đổi có chủ ý: `t_robots_straight` và `t_robots_backward` tính cửa sổ "tốc độ đều" theo `end_decel` (đoạn giảm tốc cuối của `move_distance` dài hơn từ commit đổi mặc định, ngưỡng 20% giữ nguyên); `t_timed` (lệnh lâu hơn đoạn giảm, thêm lượt `soft_stop` 0 với mức cũ); `t_stop_from_other_task` (lệnh và `stop()` kết thúc cùng lúc sau khi robot giảm tốc, bản `soft_stop` 0 giữ nguyên mức 60 ms); `t_smooth_low_speed` (độ lắc hướng chỉ tính lúc chạy, không tính đoạn giảm); `tests/sim_blocks.py` (quãng dừng theo cảm biến được kiểm: tối đa 5 cm xa hơn mức cũ ở tốc độ 30, 14 cm ở tốc độ 50).
+
+**Chỗ chưa đạt, nói thẳng.** (1) Hướng robot lệch hơn phanh gấp quá 2 độ ở 7 trường hợp của bộ test, tốc độ 50 và 80, tối đa 3,9 độ (robot mô hình gốc ở tốc độ 80: 2,6 độ); ở tốc độ 60 ngoài bộ test tới 5,2 độ. Nguyên nhân: lúc duty về 0 hai động cơ ma sát khác nhau trôi không đều, gyro chưa kịp sửa. (2) Hãm lớn nhất ở tốc độ 30 và 50 là 1.763 và 1.613, nằm dưới 2.000; tốc độ 80 và 100 gắt hơn (5.131 và 8.058) vì giới hạn trôi 15 cm, gần mức phanh gấp (7.929 và 9.549). (3) Trôi tối đa 5 cm (tốc độ 30) và 14 cm (tốc độ 50) theo mức đã đồng ý nằm sát giới hạn ở tốc độ 30 (4,9 trên 5,0 ở robot tệ nhất). (4) Chưa chạy trên robot.
+
 ## Nhóm kiểm tra phần cứng (debug, 24/12)
 
 Thắng yêu cầu 24/12: "Để quay bánh theo số vòng. (robot không di chuyển). Xem số pin". Hiểu là robot được **kê bánh khỏi mặt bàn**: khối chỉ quay bánh, không lái robot, nên không giữ hướng bằng gyro. Kiểm trên mô phỏng (`tests/sim_debug.py`); `turn_wheel` đã chạy trên robot 24/12 ở tốc độ 30, 5 và 10 vòng (`docs/gearbox.md` mục 2).
@@ -200,7 +245,8 @@ Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô
 | `duty_fine` | 1 | 22/12 |
 | `log_ms` | 50 ms | Chu kì mẫu của `robot.log` (lệnh bench `trace`) |
 | `accel`, `decel`, `v_min` | 1.200 độ/giây², 30 độ/giây | Mô phỏng (`main_ble.py`: 1.000/500, 25). `decel`, `v_min` dùng cho quay bánh (`turn_wheel`) |
-| `v_end`, `end_deg`, `end_decel`, `coast_s` | 100 độ/giây, 45 độ, 600 độ/giây², 0,08 giây | 24/12, mô phỏng; `coast_s` chờ đo trên robot |
+| `v_end`, `end_deg`, `end_decel`, `coast_s` | 75 độ/giây, 25 độ, 300 độ/giây², 0,08 giây | 24/12: ba số đầu thử trên robot ở tốc độ 30 (trước đó 100, 45, 600, mô phỏng); `coast_s` chờ đo trên robot |
+| `soft_stop`, `soft_dps`, `soft_decel`, `soft_deg`, `soft_lag`, `soft_ff`, `soft_wait_ms` | 1, 130 độ/giây, 950 độ/giây², 300 độ, 0,18 giây, 0,17 giây, 25 ms | 24/12: dừng êm của `move_time` và `stop()`; chỉnh trên mô phỏng (`tests/sim_drive.py`), chưa thử trên robot; 130 là ngưỡng của bản thử giảm điện |
 | `kh`, `kh_i`, `kh_max`, `kh_i_max` | 1, 3, 60 độ bánh, 30 độ × giây | Mô phỏng; 22/12 nâng I và các giới hạn theo số đo lùi 21/12 (trước: 1, 2, 30, 5) |
 | `turn_sync` | 20 độ bánh | 22/12, phải lớn hơn ngưỡng 15 độ của phát hiện bánh bị chặn |
 | `gyro_scale` | 1 | 22/12, chờ đo bằng camera |
@@ -232,9 +278,9 @@ python3 tools/vbot_link.py bundle > /dev/shm/bundle.py && .venv/bin/mpy-cross -o
 | `t_forward_100_heading_hold` | bánh trái mạnh hơn 10%, giữ hướng | 99,99 cm, lệch ngang 0,01 cm |
 | `t_turns` | phải 90, trái 180, phải 360, trái 90 | 89,4 / -179,0 / 360,6 / -91,5 độ, 1,4 đến 2,6 giây; học `turn_ratio` 2,45 (mô hình 2,4) |
 | `t_turn_speed_100_slows_down` | quay 90 ở tốc độ 100 | 89,4 độ |
-| `t_stop_from_other_task` | `stop()` từ task khác khi đang đi 100 cm | lệnh trả `False` trong 60 ms, phanh rồi nhả, xe đứng yên |
+| `t_stop_from_other_task` | `stop()` từ task khác khi đang đi 100 cm | robot giảm tốc rồi phanh: lệnh trả `False` cùng lúc `stop()` trả về (742 ms), xe đứng yên, nhả; với `soft_stop` 0: `False` trong 60 ms như trước |
 | `t_new_command_replaces` | `move` rồi `turn_angle`; hai lệnh chờ từ hai task | task chạy mãi tự thoát; lệnh trước trả `False`, lệnh sau chạy |
-| `t_timed` | tới 1 giây, quay trái 1 giây | 1.156 ms (gồm 150 ms phanh) |
+| `t_timed` | tới 1 giây, quay trái 1 giây | tới: 1.739 ms (gồm đoạn giảm tốc 0,6 giây và 150 ms phanh); khi `soft_stop` 0: 1.156 ms (150 ms phanh); từ 24/12 |
 | `t_wheels_and_stop` | `set_wheels`, một bánh 0, kẹp ±100 | đạt |
 | `t_low_speed` | tốc độ 1, 2 trong 4 giây; tốc độ 10 ở pin 80% | bánh đứng lâu nhất 618 ms (tốc độ 1), 360 ms (tốc độ 2); tốc độ 10 lệch 0%. Từ 22/12: 309 ms, 155 ms |
 | `t_smooth_low_speed` (22/12) | mô hình dính rồi trượt (ma sát Stribeck), pin đầy và pin yếu: tốc độ 1, 2 đứng dưới 400 ms (bench dưới 500 ms); tốc độ 50 hướng lắc dưới 1,5 độ | 252/178 ms, 166/80 ms; lắc 0,07 độ (pin yếu 240/217 ms, 166/161 ms, 0,14 độ; 22/12 bản thứ hai, xung 30 ms). Bộ điều khiển cũ (`smooth` 0) không đạt: 732/635 ms |

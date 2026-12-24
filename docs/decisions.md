@@ -98,6 +98,7 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
   - Khối có điểm kết thúc (N cm, N độ, N giây, [mở/đóng] càng): chờ xong mới chạy khối sau, kết thúc thì phanh.
   - Khối chạy mãi ("di chuyển [...] tốc độ", "bánh trái _ bánh phải _"): không chờ, giữ tốc độ tới khi có lệnh di chuyển khác hoặc "dừng".
   - "dừng": phanh ngay rồi nhả, không giữ cứng bánh.
+  - Sửa 24/12 (L12): "N giây" và "dừng" khi robot đi thẳng nhanh hơn 130 độ bánh/giây thì giảm tốc trong vòng chạy (gyro giữ hướng) rồi mới phanh; so với phanh gấp robot trôi thêm khoảng 4 cm (tốc độ 30), 9 cm (tốc độ 50), tối đa 15 cm ở mọi tốc độ, theo mô phỏng. Nút Dừng của app, bánh bị chặn, hết giờ, lỗi I2C, quay và "N cm" vẫn phanh ngay. `docs/step1-motion-core.md`, mục "Dừng êm khi hết giờ và khi gọi `stop()`".
   - "dừng" cắt được mọi khối đang chạy, kể cả gọi từ khối sự kiện "khi nhấn nút BOOT"; khối bị cắt kết thúc ngay.
   - Lệnh mới thay lệnh cũ, không chạy chồng.
 

@@ -106,6 +106,7 @@ class _Wheel:
         self.lpos = 0.0
         self.kick = 0.0           # extra start duty (%) while a lagging wheel stays still
         self.roll = False
+        self.slow = 0.0           # wheel deg/s^2 the reference slows down at (soft end of move_time and stop())
 
     def sync(self, now):
         self.ref = self.pos
@@ -120,6 +121,7 @@ class _Wheel:
         self.lpos = self.pos
         self.kick = 0.0
         self.roll = False         # the speed controller (not the pulses) drove the wheel last
+        self.slow = 0.0
         self.out = 0              # the slew limit starts from 0, not from the last command's duty
 
 
@@ -139,10 +141,23 @@ class VisionBot:
             'v_min': 30.0,         # wheel deg/s on the final approach (turns, turn_wheel)
             # end of a straight move (and of an encoder turn): the reference slows to v_end end_deg before the target
             # and the wheels are braked when the coast left (speed x coast_s) reaches it; never pushed back
-            'v_end': 100.0,        # wheel deg/s
-            'end_deg': 45.0,       # wheel deg
-            'end_decel': 600.0,    # wheel deg/s^2
+            'v_end': 75.0,         # wheel deg/s
+            'end_deg': 25.0,       # wheel deg
+            'end_decel': 300.0,    # wheel deg/s^2
             'coast_s': 0.08,       # s: wheel degrees a braked wheel still turns, per deg/s of its speed
+            # soft end of move_time and stop() (and of nothing else): the reference of the running loop slows down
+            # to v_end, the gyro keeps holding the heading, then the wheels are braked as at the end of move_distance.
+            # The rate is the larger of soft_decel and v^2 / (2 room), room = soft_deg - soft_lag x v (wheel deg: the
+            # motor lags the reference, so the faster the robot the less it may run on), so a fast robot is slowed
+            # harder to stay within about 15 cm. Only when both wheels turn the same way faster than soft_dps.
+            # soft_stop 0: brake at once as before. Fitted on tests/sim_drive.py (docs/step1-motion-core.md).
+            'soft_stop': 1,
+            'soft_dps': 130.0,     # wheel deg/s
+            'soft_decel': 950.0,   # wheel deg/s^2: the gentlest slow down (speed 30 runs on 5 cm more than a hard brake)
+            'soft_deg': 300.0,     # wheel deg
+            'soft_lag': 0.18,      # s
+            'soft_ff': 0.17,       # s: while slowing down the duty drops this much earlier (lag x slow down / gain)
+            'soft_wait_ms': 25,    # ms: after the reference reached v_end the wheels get this long to come down to it
             # smoother wheels (22/12, tests/sim_smooth.py): smooth 0 = the old controller (_wheel_out_v1)
             'smooth': 1,
             'pulse_dps': 70.0,     # wheel deg/s: below this speed the wheel moves in regular pulses
@@ -209,6 +224,10 @@ class VisionBot:
         self._gen = 0              # command generation: a new command or stop() bumps it, older loops exit
         self._moving = False
         self._motion_end = 0
+        self._drive_ms = 0       # when a loop last gave the wheels a duty (_drive) or braked them (_finish)
+        self._softable = -1      # generation of a loop that can slow down for stop() (straight, wheels driven)
+        self._slowing = -1       # generation of a loop that is slowing down now
+        self._stop_req = -1      # generation of the command stop() asked to slow down
         self._cont = (0.0, 0.0, False)   # move() / set_wheels() target: wheel deg/s left, right, hold heading
         self._cont_gen = -1
         self.last_result = ''
@@ -729,7 +748,7 @@ class VisionBot:
             else:
                 w.kick = max(0.0, w.kick - 4 * p['kick_rate'] * dt)
             ud = run + av / gain + still * max(0.0, w.dead + w.pulse - run) + w.kick
-            ud += w.boost + p['kp_run'] * x + p['kd_run'] * (av - sp)
+            ud += w.boost + p['kp_run'] * x + p['kd_run'] * (av - sp) - p['soft_ff'] * w.slow / gain
             u = s * max(0.0, ud)            # never negative while moving: a fast wheel coasts, it is not pushed back
             # integrate the lag, but not further while the duty is at a limit (anti windup)
             if not ((u * s >= 100 and x > 0) or (u == 0 and x < 0)):
@@ -774,6 +793,7 @@ class VisionBot:
         # None: leave that motor as it is
         md = self._md
         write = md.set_motors_fine if self.p['duty_fine'] else md.set_motors
+        self._drive_ms = _ms()
         if l is not None:
             write(self.left.port, l * self.left.sign)
         if r is not None:
@@ -812,6 +832,9 @@ class VisionBot:
         self.last_result = why
         if gen != self._gen:
             return
+        self._softable = self._slowing = -1
+        self._cont_gen = -1        # a move() during the brake below starts a new loop, this one is over
+        self._drive_ms = _ms()
         self._goal = self._goal if why == 'done' else None
         try:
             self._md.brake(brake)
@@ -865,6 +888,30 @@ class VisionBot:
         # as a single pulse at low speed reads much faster than the wheel really goes)
         return self.p['coast_s'] * _clamp((sl + sr) / 2, 0.0, v)
 
+    def _can_slow(self):
+        # a straight loop runs and both wheels, driven just now, turn the same way faster than soft_dps
+        p = self.p
+        L = self.left
+        R = self.right
+        return bool(p['soft_stop'] and self._moving and self._softable == self._gen and L.spd * R.spd > 0
+                    and min(abs(L.spd), abs(R.spd)) > p['soft_dps']
+                    and time.ticks_diff(_ms(), self._drive_ms) <= 200)
+
+    def _slow_rate(self, v):
+        # wheel deg/s^2 to come down from v: the gentle rate, or more when v would run past soft_deg
+        p = self.p
+        room = max(30.0, p['soft_deg'] - p['soft_lag'] * v)
+        return max(p['soft_decel'], v * v / (2 * room))
+
+    def _slow_done(self, ref_low, since):
+        # the slow down ends when the reference is at the floor and the wheels came down to it (or soft_wait_ms went by)
+        if not ref_low:
+            return False
+        L = self.left
+        R = self.right
+        floor = self.p['v_end']
+        return (abs(L.spd) + abs(R.spd)) / 2 <= 1.5 * floor or time.ticks_diff(_ms(), since) >= self.p['soft_wait_ms']
+
     async def _run_wheels(self, gen, vl, vr, target=None, duration_ms=None, hold=False, start=None, mark=None):
         # vl, vr: wheel speeds (deg/s, signed). target: wheel deg to travel (straight only, same sign as speeds).
         # hold: keep the heading with the gyro (straight). Returns 'done', 'cut', 'blocked_left', ...
@@ -900,6 +947,11 @@ class VisionBot:
             limit = int(2 * exp_ms + 3000)
         else:
             limit = None
+        stopping = None          # slowing down to stop: 'done' (move_time's time is up) or 'stopped' (stop() asked)
+        v_cap = stop_a = 0.0     # reference speed while slowing down, and its rate
+        low_since = 0
+        if straight and mark is None:
+            self._softable = gen
         while True:
             await asyncio.sleep_ms(4)
             if gen != self._gen:
@@ -923,8 +975,22 @@ class VisionBot:
             if dt > 0.05:
                 dt = 0.05
             el = time.ticks_diff(now, t0)
-            if duration_ms is not None and el >= duration_ms:
-                await self._finish(gen, 'done')
+            if stopping == 'done' and self._stop_req == gen:
+                stopping = 'stopped'       # stop() asked while the time-up slow down runs: the command is cut
+            if stopping is None and straight and mark is None:
+                if self._stop_req == gen or (duration_ms is not None and el >= duration_ms):
+                    why = 'stopped' if self._stop_req == gen else 'done'
+                    if why == 'stopped' or self._can_slow():
+                        stopping = why
+                        self._slowing = gen
+                        v_cap = v
+                        stop_a = self._slow_rate(v)
+                        low_since = 0
+                    else:
+                        await self._finish(gen, 'done')
+                        return 'done'
+            elif stopping is None and duration_ms is not None and el >= duration_ms:
+                await self._finish(gen, 'done')       # turning in place: brake at once
                 return 'done'
             if limit is not None and el > limit:
                 _say('dừng vì hết giờ (%d ms)' % el)
@@ -952,6 +1018,15 @@ class VisionBot:
                     v = max(v, min(p['v_min'], vmax))
                 else:
                     v = min(vmax, v + p['accel'] * dt)
+                if stopping:
+                    floor = min(p['v_end'], vmax)
+                    v_cap = max(floor, v_cap - stop_a * dt)
+                    v = min(v, v_cap)
+                    if v_cap <= floor:
+                        low_since = low_since or now
+                        if self._slow_done(True, low_since):
+                            await self._finish(gen, stopping, brake)
+                            return 'done' if stopping == 'done' else 'cut'
                 if mark is not None:
                     try:
                         if vl and s * (L.pos - start_l) >= mark:
@@ -972,6 +1047,7 @@ class VisionBot:
                         r = min(r, abs(target) + (_MARK_PAST_DEG if mark is None else 0))
                 L.ref = start_l + s * r + k
                 R.ref = start_r + s * r - k
+                L.slow = R.slow = stop_a if stopping and v_cap > min(p['v_end'], vmax) else 0.0
                 ul = self._wheel_out(L, s * v, dt) if vl or mark is None else None   # None: keep braked / free
                 ur = self._wheel_out(R, s * v, dt) if vr or mark is None else None
             else:
@@ -1392,6 +1468,7 @@ class VisionBot:
             return
         self._cont = (vl, vr, hold)
         if self._cont_gen == self._gen and self._moving:
+            self._slowing = self._stop_req = -1    # takes back a stop() that is slowing the robot down
             await asyncio.sleep_ms(0)
             return
         gen = self._claim()
@@ -1422,6 +1499,10 @@ class VisionBot:
         t_us = time.ticks_us()
         t0 = now
         errs = 0
+        stop_cont = None         # the target when stop() asked: the wheels slow down together, keeping their ratio
+        rates = floors = (0.0, 0.0)
+        low_since = 0
+        self._softable = gen
         while True:
             await asyncio.sleep_ms(4)
             if gen != self._gen:
@@ -1443,10 +1524,33 @@ class VisionBot:
             dt = min(0.05, time.ticks_diff(tu, t_us) / 1e6)
             t_us = tu
             vl, vr, hold = self._cont
-            step = p['accel'] * dt
-            for i, vt in ((0, vl), (1, vr)):
-                c = cur[i]
-                cur[i] = vt if abs(vt - c) <= step else c + (step if vt > c else -step)
+            if self._stop_req != gen:
+                stop_cont = None           # a new move() or set_wheels() took the stop back (_continuous)
+            elif stop_cont is None:
+                stop_cont = self._cont
+                self._slowing = gen
+                vm = max(abs(cur[0]), abs(cur[1]), 1.0)
+                a = self._slow_rate(vm)
+                rates = (a * abs(cur[0]) / vm, a * abs(cur[1]) / vm)
+                floors = (min(p['v_end'], vm) * abs(cur[0]) / vm, min(p['v_end'], vm) * abs(cur[1]) / vm)
+                low_since = 0
+            if stop_cont is not None:
+                vl, vr, hold = stop_cont
+                for i in (0, 1):
+                    c = cur[i]
+                    to = floors[i] if c >= 0 else -floors[i]
+                    step = rates[i] * dt
+                    cur[i] = to if abs(to - c) <= step else c + (step if to > c else -step)
+                if abs(cur[0]) <= floors[0] + 0.01 and abs(cur[1]) <= floors[1] + 0.01:
+                    low_since = low_since or now
+                    if self._slow_done(True, low_since):
+                        await self._finish(gen, 'stopped')
+                        return 'cut'
+            else:
+                step = p['accel'] * dt
+                for i, vt in ((0, vl), (1, vr)):
+                    c = cur[i]
+                    cur[i] = vt if abs(vt - c) <= step else c + (step if vt > c else -step)
             straight = hold and vl == vr and self._gyro_ok
             if straight:
                 if seg is None:
@@ -1473,6 +1577,8 @@ class VisionBot:
                 if not cur[i] and abs(w.spd) > p['run_dps'] / 2 and (base[i] + off - w.pos) * w.spd < 0:
                     base[i] = w.pos - off
                 w.ref = base[i] + off
+            L.slow = rates[0] if stop_cont is not None and abs(cur[0]) > floors[0] + 0.01 else 0.0
+            R.slow = rates[1] if stop_cont is not None and abs(cur[1]) > floors[1] + 0.01 else 0.0
             self._drive(self._wheel_out(L, cur[0], dt), self._wheel_out(R, cur[1], dt))
             self._record(t0)
             for w, name, sv in ((L, 'trái', vl), (R, 'phải', vr)):
@@ -1492,6 +1598,18 @@ class VisionBot:
                     pass
             return
         spin = self._spin
+        if self._can_slow():
+            # a straight loop is driving the wheels fast: it slows down by itself (same loop, so the gyro keeps the
+            # heading), brakes and ends the command; a new command or stop_now() cuts in at any time
+            gen0 = self._gen
+            self._stop_req = gen0
+            t0 = _ms()
+            while self._gen == gen0 and self._moving and self._stop_req == gen0 and time.ticks_diff(_ms(), t0) < 3000:
+                if time.ticks_diff(_ms(), self._drive_ms) > (100 if self._softable == gen0 else 200):
+                    break          # the loop is dead (its task was cancelled) or cannot read the wheels: brake now
+                await asyncio.sleep_ms(5)
+            if self._gen != gen0 or not self._moving or self._stop_req != gen0:
+                return
         gen = self._claim()
         self._goal = None
         await self._finish(gen, 'stopped')

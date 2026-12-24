@@ -540,6 +540,11 @@ async def t_turn_speed_100_slows_down(out):
     return 'hướng thật %.2f' % PLANT.heading
 
 
+async def drive_hard(r, res):
+    res['ok'] = await r.move_distance('forward', 100, 50)
+    res['t'] = time.ticks_ms()
+
+
 async def t_stop_from_other_task(out):
     r = new_robot()
     await r.setup()
@@ -553,15 +558,29 @@ async def t_stop_from_other_task(out):
     await asyncio.sleep_ms(600)
     t_stop = time.ticks_ms()
     await r.stop()
+    stop_ms = time.ticks_ms() - t_stop
     await asyncio.sleep_ms(50)
     assert task.done() and res['ok'] is False, res
-    assert res['t'] - t_stop < 60, res['t'] - t_stop
+    # the robot slows down in its own loop first (soft_stop): the command and stop() end together, when it is braked
+    assert abs(res['t'] - t_stop - stop_ms) < 60 and stop_ms < 1200, (res['t'] - t_stop, stop_ms)
     assert PLANT.u == [0, 0] and not any(PLANT.brake), (PLANT.u, PLANT.brake)  # brake, then release
     d = PLANT.distance()
     await asyncio.sleep_ms(500)
     assert abs(PLANT.distance() - d) < 0.3
-    assert d < 50
-    return 'dừng ở %.1f cm' % d
+    assert d < 60
+    # soft_stop 0: the command is cut and braked at once, as before
+    r = new_robot()
+    r.p['soft_stop'] = 0
+    await r.setup()
+    res = {}
+    task = asyncio.create_task(drive_hard(r, res))
+    await asyncio.sleep_ms(600)
+    t_stop = time.ticks_ms()
+    await r.stop()
+    await asyncio.sleep_ms(50)
+    assert task.done() and res['ok'] is False and res['t'] - t_stop < 60, res
+    assert PLANT.u == [0, 0] and PLANT.distance() < 50
+    return 'dừng ở %.1f cm sau %d ms (phanh ngay: %.1f cm)' % (d, stop_ms, PLANT.distance())
 
 
 async def t_new_command_replaces(out):
@@ -596,12 +615,21 @@ async def t_timed(out):
     t = time.ticks_ms()
     ok = await r.move_time('forward', 1, 50)
     el = time.ticks_ms() - t
-    assert ok and 1000 <= el < 1300, el
+    # the soft end (docs/step1-motion-core.md) slows down for about 0.6 s after the second: 1000 + 600 + brake
+    assert ok and 1000 + 500 <= el < 1000 + 600 + 400, el
     assert PLANT.u == [0, 0]
     t = time.ticks_ms()
     ok = await r.move_time('left', 1, 30)
     assert ok and PLANT.heading < -20, PLANT.heading
-    return 'tới 1 s: %d ms, %.1f cm' % (el, PLANT.x)
+    note = 'tới 1 s: %d ms, %.1f cm' % (el, PLANT.x)
+    r = new_robot()
+    r.p['soft_stop'] = 0     # the hard end as before: 150 ms brake
+    await r.setup()
+    t = time.ticks_ms()
+    assert await r.move_time('forward', 1, 50)
+    hard = time.ticks_ms() - t
+    assert 1000 <= hard < 1300, hard
+    return '%s (không giảm êm: %d ms)' % (note, hard)
 
 
 async def t_wheels_and_stop(out):
@@ -668,7 +696,7 @@ async def t_smooth_low_speed(out):
             r.log = []
             ok = await r.move_time('forward', sec, sp)
             assert ok, r.last_result
-            steady = [row for row in rows if row[0] >= 600]
+            steady = [row for row in rows if 600 <= row[0] < sec * 1000]   # the run, not the soft end after it
             name = '%s tốc độ %d' % ('pin yếu' if low else 'pin đầy', sp)
             if sp <= 2:
                 wl = wheel_still_max_ms(steady, 1)
