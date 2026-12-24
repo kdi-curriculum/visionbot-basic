@@ -596,12 +596,21 @@ async def t_timed(out):
     t = time.ticks_ms()
     ok = await r.move_time('forward', 1, 50)
     el = time.ticks_ms() - t
-    assert ok and 1000 <= el < 1300, el
+    # the soft end (docs/step1-motion-core.md) adds the ramp, 1 ms per wheel deg/s: 600 deg/s at speed 50
+    assert ok and 1000 + 600 <= el < 1000 + 600 + 300, el
     assert PLANT.u == [0, 0]
     t = time.ticks_ms()
     ok = await r.move_time('left', 1, 30)
     assert ok and PLANT.heading < -20, PLANT.heading
-    return 'tới 1 s: %d ms, %.1f cm' % (el, PLANT.x)
+    note = 'tới 1 s: %d ms, %.1f cm' % (el, PLANT.x)
+    r = new_robot()
+    r.p['soft_stop'] = 0     # the hard end as before: 150 ms brake
+    await r.setup()
+    t = time.ticks_ms()
+    assert await r.move_time('forward', 1, 50)
+    hard = time.ticks_ms() - t
+    assert 1000 <= hard < 1300, hard
+    return '%s (không giảm êm: %d ms)' % (note, hard)
 
 
 async def t_wheels_and_stop(out):
@@ -668,7 +677,7 @@ async def t_smooth_low_speed(out):
             r.log = []
             ok = await r.move_time('forward', sec, sp)
             assert ok, r.last_result
-            steady = [row for row in rows if row[0] >= 600]
+            steady = [row for row in rows if 600 <= row[0] < sec * 1000]   # not the soft ramp of the end
             name = '%s tốc độ %d' % ('pin yếu' if low else 'pin đầy', sp)
             if sp <= 2:
                 wl = wheel_still_max_ms(steady, 1)
