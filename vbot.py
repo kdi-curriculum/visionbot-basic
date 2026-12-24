@@ -191,14 +191,26 @@ class VisionBot:
             # gyro reading x gyro_scale = real rate. 21/12 camera: the robot turned 0.75-1.5% more than the gyro said
             # (360: +2.7 deg); try 1.0075 to 1.01 after a camera check
             'gyro_scale': 1.0,
-            'turn_sync': 20.0,     # wheel deg: in a turn the faster wheel waits when the other is this far behind
+            'turn_sync': 20.0,     # wheel deg: in a turn the reference waits when the slower wheel is this far behind
+            # wheel deg: in a turn the faster wheel's duty fades out from turn_lead ahead to 0 at turn_sync ahead
+            'turn_lead': 10.0,
             'turn_ratio': 2.74,    # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
-            'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 250.0, 'turn_min_dps': 15.0,
-            'overspeed': 15.0,     # deg/s: gyro faster than the command by this much -> coast
-            'lead': 0.06,          # s: brake when remaining angle < gyro rate * lead (learned)
+            # soft turn (tests/sim_turn.py): robot deg/s and deg/s^2. The commanded rate slows down along
+            # sqrt(turn_min_dps^2 + 2 turn_decel (remaining - turn_end_deg - rate x turn_pred_s)): the slow gear motor
+            # still runs on for about turn_pred_s, so the slow down starts that much earlier; the last turn_end_deg
+            # go at turn_min_dps (a wheel turns about 75 deg/s there, above pulse_dps, so it does not pulse).
+            'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 150.0, 'turn_min_dps': 30.0,
+            'turn_end_deg': 8.0, 'turn_pred_s': 0.4,
+            'turn_ref_s': 0.1,     # s: while the robot turns faster than commanded the wheel reference leads by this
+            'overspeed': 60.0,     # deg/s: gyro faster than the command by this much -> coast
+            # s: brake when remaining angle < gyro rate * lead, learned from each stop. Starts high: the first turn
+            # stops short and pushes on rather than overshooting (robot 21/12 learned 0.05 to 0.06)
+            'lead': 0.15,
             'tol': 1.0,            # deg: final angle tolerance
-            'nudge_duty': 35.0, 'nudge_duty_max': 70.0, 'nudges': 8,
-            'nudge_ms0': 30, 'nudge_ms_per_deg': 15, 'nudge_ms_max': 150,
+            # stopped short by tol or more: push on in the turning direction (never back), duty from creep_duty
+            # growing creep_rate %/s (up to nudge_duty_max) while the robot turns slower than turn_min_dps / 2,
+            # at most nudges times
+            'creep_duty': 15.0, 'creep_rate': 40.0, 'nudge_duty_max': 70.0, 'nudges': 3,
             'brake_ms': 150,
             # gripper (Q8, Q9), numbers from rnd/README.md and rnd/tools/cang_tu_dung.py (13/10/2026): at 60%
             # running 0.013..0.06 g, gripped 0.004..0.008 g (accelerometer std, low pass filter off), threshold
@@ -1112,6 +1124,9 @@ class VisionBot:
 
     async def _turn_gyro(self, gen, s, deg, speed):
         # Returns (result, encoder-estimated robot deg turned when the gyro failed mid-turn)
+        # Soft turn (tests/sim_turn.py, simulation only): slow down along the gyro's remaining angle to turn_min_dps,
+        # brake once, and when still short push on in the same direction. Never driven back: the old pulses in both
+        # directions overshot 3 to 8 deg and went back 8 to 23 deg on the model of the robot.
         p = self.p
         L = self.left
         R = self.right
@@ -1125,11 +1140,12 @@ class VisionBot:
         goal = self._goal + s * deg
         h0 = self._heading
         w_max = min(p['turn_max_dps'], max(speed * DEG_S_PER_SPEED / p['turn_ratio'], 1.0))
+        w_end = min(p['turn_min_dps'], w_max)
         w_cmd = 0.0
         rp = 0.0                 # common wheel progress (deg)
         t_us = time.ticks_us()
         t0 = now
-        limit = int(3000 + 2000 * deg / w_max + p['nudges'] * 600)
+        limit = int(3000 + 2000 * deg / w_max)
         errs = 0
         # phase A: drive the wheels, slow down by the gyro's remaining angle
         while True:
@@ -1148,8 +1164,8 @@ class VisionBot:
                     await self._finish(gen, 'i2c')
                     return 'i2c', 0
                 continue
+            implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
             if not self._gyro_ok:
-                implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
                 self._heading = h0 + s * implied  # the gyro reading of this turn is not trusted any more
                 return 'fault', implied
             now = _ms()
@@ -1165,39 +1181,49 @@ class VisionBot:
             if rem <= max(w_meas, 0) * p['lead'] + 0.3:
                 break
             # gyro vs encoder sanity check
-            implied = (abs(L.pos - sl) + abs(R.pos - sr)) / 2 / p['turn_ratio']
             turned = abs(self._heading - h0)
             if (implied > 45 and turned < 0.3 * implied) or turned > 2.5 * implied + 30:
                 self._gyro_mismatch()
                 self._heading = h0 + s * implied
                 return 'fault', implied
-            w_cmd = min(w_max, w_cmd + p['turn_accel'] * dt, math.sqrt(2 * p['turn_decel'] * rem))
-            w_cmd = max(w_cmd, min(p['turn_min_dps'], w_max))
+            # the motor answers about turn_pred_s late: slow down that much earlier, end at w_end turn_end_deg before
+            w_cmd = min(w_max, w_cmd + p['turn_accel'] * dt, math.sqrt(w_end * w_end + 2 * p['turn_decel'] * max(
+                0.0, rem - p['turn_end_deg'] - max(w_meas, 0) * p['turn_pred_s'])))
+            w_cmd = max(w_cmd, w_end)
             vw = w_cmd * p['turn_ratio']
             gl = s * (L.pos - sl)          # progress of each wheel in its own turning direction (wheel deg)
             gr = -s * (R.pos - sr)
             if w_meas > w_cmd + p['overspeed']:
-                # faster than wanted (momentum, duty floor): coast, re-sync the references (main_ble.py 14/10)
+                # far faster than wanted (momentum, duty floor): coast, re-sync the references (main_ble.py 14/10)
                 L.sync(now)
                 R.sync(now)
                 rp = (gl + gr) / 2
                 L.out = R.out = 0
                 self._drive(0, 0)
             else:
-                # one common progress for both wheels (22/12): the faster wheel waits when the other is turn_sync
-                # behind, so the robot turns about the middle of the axle (21/12: the wheel turning backward
-                # went half as far, the axle drifted 4-8 cm per 180 deg)
-                if rp - min(gl, gr) < p['turn_sync']:
-                    rp += vw * dt
+                # one common progress for both wheels (22/12): the reference leads the slower wheel by at most
+                # turn_sync, so the robot turns about the middle of the axle (21/12: the wheel turning backward
+                # went half as far, the axle drifted 4-8 cm per 180 deg). While the robot turns faster than
+                # commanded it leads by little (turn_ref_s of the speed): the wheels ease off instead of catching
+                # up with a reference that ran ahead, which kept them pushing into the stop.
+                lo = min(gl, gr)
+                if w_meas < w_cmd:
+                    top = max(rp, lo + p['turn_sync'])
+                else:
+                    top = lo + max(4.0, vw * p['turn_ref_s'])
+                rp = min(rp + vw * dt, top)
                 L.ref = sl + s * rp
                 R.ref = sr - s * rp
                 ul = self._wheel_out(L, s * vw, dt)
                 ur = self._wheel_out(R, -s * vw, dt)
-                # the leader coasts when it is turn_sync ahead: its learned boost unwinds too slowly to do that
-                if gl - gr > p['turn_sync']:
-                    ul = L.out = 0
-                elif gr - gl > p['turn_sync']:
-                    ur = R.out = 0
+                # the leader eases off between turn_lead and turn_sync ahead (its learned boost unwinds too slowly).
+                # Cutting it at once made it stand and start again with a kick at the end of a slow turn, and a
+                # later cut let the axle drift (tests/sim_motion.py t_turn_axle_stays)
+                k = _clamp((abs(gl - gr) - p['turn_lead']) / max(1.0, p['turn_sync'] - p['turn_lead']), 0.0, 1.0)
+                if gl > gr:
+                    ul = L.out = ul * (1 - k)
+                else:
+                    ur = R.out = ur * (1 - k)
                 self._drive(ul, ur)
             self._record(t0)
             for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
@@ -1205,48 +1231,49 @@ class VisionBot:
                     _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
                     await self._finish(gen, 'blocked_left' if w is L else 'blocked_right')
                     return self.last_result, 0
-        # phase B: brake early, let it settle, learn how far it coasts
-        w_b = max(s * self._rate, 0)
-        h_b = self._heading
-        self._md.brake(_BOTH)
-        r = await self._settle(gen, p['brake_ms'], True)
-        if r:
-            return r, 0
-        self._md.stop(_BOTH)
-        r = await self._settle(gen, 500, False)
-        if r:
-            return r, 0
-        if w_b > 20:
-            coast = s * (self._heading - h_b)
-            p['lead'] = 0.7 * p['lead'] + 0.3 * _clamp(coast / w_b, 0.0, 0.3)
-        # phase C: short pulses until the error is below tol (main_ble.py "pha chot", measured 14/10)
-        duty = p['nudge_duty']
-        gain = 1.0
         n = 0
         while True:
-            err = goal - self._heading  # clockwise positive
-            if abs(err) < p['tol'] or n >= p['nudges']:
-                break
-            n += 1
-            c = 1 if err > 0 else -1
-            ms = gain * min(p['nudge_ms_max'], p['nudge_ms0'] + p['nudge_ms_per_deg'] * abs(err))
-            before = self._heading
-            self._drive(int(c * duty), int(-c * duty))
-            r = await self._settle(gen, ms, True)
+            # phase B: brake, let it settle, learn how far it coasts
+            w_b = max(s * self._rate, 0)
+            h_b = self._heading
+            self._md.brake(_BOTH)
+            r = await self._settle(gen, p['brake_ms'], True)
             if r:
                 return r, 0
             self._md.stop(_BOTH)
-            r = await self._settle(gen, 400, False)
+            r = await self._settle(gen, 500, False)
             if r:
                 return r, 0
-            moved = c * (self._heading - before)
-            if moved < 0.2:
-                duty = min(p['nudge_duty_max'], duty + 5)   # weak battery / heavy wheel: push harder
-            elif moved > 1.5 * abs(err):
-                gain = max(0.2, gain * 0.5)                 # overshot the target: shorter, softer pulses
-                duty = max(max(L.dead, R.dead), duty - 3)
-            if gen != self._gen:
-                return 'cut', 0
+            if w_b > 10:
+                p['lead'] = 0.7 * p['lead'] + 0.3 * _clamp(s * (self._heading - h_b) / w_b, 0.0, 0.3)
+            # phase C: short by tol or more: push on in the turning direction with a growing duty until the
+            # coast left (rate x lead) reaches the goal, then brake again. Past the goal: stay (never back).
+            if s * (goal - self._heading) < p['tol'] or n >= p['nudges']:
+                break
+            n += 1
+            t1 = _ms()
+            t_us = time.ticks_us()
+            duty = p['creep_duty']
+            while time.ticks_diff(_ms(), t1) < 1500:
+                await asyncio.sleep_ms(3)
+                if gen != self._gen:
+                    self.last_result = 'cut'
+                    return 'cut', 0
+                try:
+                    self._imu_update()
+                except OSError:
+                    pass
+                w = s * self._rate
+                if s * (goal - self._heading) <= max(w, 0) * p['lead'] + 0.1:
+                    break
+                tu = time.ticks_us()
+                dt = min(0.05, time.ticks_diff(tu, t_us) / 1e6)
+                t_us = tu
+                # the duty grows only until the robot moves at half w_end; above w_end the wheels coast
+                if w < w_end / 2:
+                    duty = min(p['nudge_duty_max'], duty + p['creep_rate'] * dt)
+                u = duty if w <= w_end else 0
+                self._drive(s * u, -s * u)
         # learn the wheel/robot ratio for the encoder-only fallback
         turned = abs(self._heading - h0)
         if turned >= 30:
