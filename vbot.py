@@ -46,6 +46,14 @@ TICKS_PER_REV = 1152       # 6 PPR x 48 gear ratio x 4 (driver decodes X4)
 RPM_AT_SPEED_100 = 200     # Q15: provisional, to be fixed after measuring at low battery
 DEG_S_PER_SPEED = RPM_AT_SPEED_100 * 6 / 100   # wheel deg/s for speed 1 (200 RPM = 1200 deg/s)
 
+_MD_WAIT_MS = 1000         # how long to keep trying a motor driver that does not answer (power or cable glitch)
+_NO_DRIVER = 'không thấy mạch động cơ'
+# battery warning (only a warning). Q15/Q18 call 6.8 V a low battery and the library must still work there, so the
+# warning is below that: 6.5 V is about 3.25 V per cell, nearly empty. Under _NO_BATTERY_V the pack is switched off
+# or unplugged and only USB powers the board.
+_LOW_BATTERY_V = 6.5
+_NO_BATTERY_V = 3.0
+
 _DIRS = {'forward': 1, 'backward': -1, 'left': -1, 'right': 1}
 
 
@@ -171,7 +179,8 @@ class VisionBot:
         self.left = None
         self.right = None
         self._ready = False
-        self._setting_up = False
+        self._setting_up = 0       # number of the setup() now running, 0: none
+        self._setup_n = 0
         self._bg = None
         self._bg_beat = 0
         self._gen = 0              # command generation: a new command or stop() bumps it, older loops exit
@@ -224,28 +233,26 @@ class VisionBot:
             raise ValueError('VisionBot: bánh trái và bánh phải phải ở hai cổng khác nhau')
         while self._setting_up:
             await asyncio.sleep_ms(20)
-        self._setting_up = True
+        self._setup_n += 1
+        me = self._setting_up = self._setup_n
         try:
             self._gen += 1
-            if self._md is None:
-                self._md = MotorDriverV2()
-            self._md.stop(_BOTH)
+            # left over from the last run (program started again without a reset): not ready, and the background
+            # task must not use the sensors until this setup has checked them
+            self._ready = False
+            self._gyro_ok = False
+            self._gyro_soft = False
             self.left = _Wheel(left, 1, self.p['dead_left'])
             self.right = _Wheel(right, -1, self.p['dead_right'])
-            self._read_wheels()
+            await self._connect_driver()
+            self._setup_alive(me)
             self._enc_prev = None
             self._odo0 = [self.left.pos, self.right.pos]
-            if self._imu is None:
-                try:
-                    self._imu = Mpu6050()
-                except OSError:
-                    self._imu = None
-            else:
-                try:
-                    self._imu.set_filter(True)  # a gripper command cut by a restart may have left it off
-                except OSError:
-                    pass
+            self._check_battery()
+            await self._wake_imu()
+            self._setup_alive(me)
             await self._calibrate()
+            self._setup_alive(me)
             self._heading = 0.0
             self._goal = 0.0
             self._moving = False
@@ -255,7 +262,58 @@ class VisionBot:
                 self._bg = asyncio.create_task(self._imu_loop())
             self._ready = True
         finally:
-            self._setting_up = False
+            if self._setting_up == me:
+                self._setting_up = 0
+
+    def _setup_alive(self, me):
+        # After Ctrl-C asyncio keeps the unfinished tasks: at the next run (no reset) the old program wakes up inside
+        # its setup(). End it there, or it would finish next to the new setup() and then drive the wheels.
+        if self._setting_up != me:
+            raise asyncio.CancelledError
+
+    def _no_driver(self, err):
+        # end the program with a message the pupil can act on, instead of a raw OSError
+        _say('%s, kiểm công tắc nguồn, pin và dây cắm rồi chạy lại (%s)' % (_NO_DRIVER, err))
+        raise RuntimeError('VisionBot: ' + _NO_DRIVER)
+
+    async def _connect_driver(self):
+        # motors off and encoders read; keep trying for a moment, the driver may still be powering up
+        t0 = _ms()
+        while True:
+            try:
+                if self._md is None:
+                    self._md = MotorDriverV2()   # RuntimeError when the driver does not answer
+                self._md.stop(_BOTH)
+                self._read_wheels()
+                return
+            except (OSError, RuntimeError) as e:
+                if time.ticks_diff(_ms(), t0) >= _MD_WAIT_MS:
+                    self._no_driver(e)
+                await asyncio.sleep_ms(50)
+
+    def _check_battery(self):
+        try:
+            v = self._md.battery()
+        except OSError:
+            return
+        if v < _NO_BATTERY_V:
+            _say('pin %.1f V: công tắc nguồn đang tắt hoặc chưa cắm pin, bánh sẽ không quay' % v)
+        elif v < _LOW_BATTERY_V:
+            _say('pin yếu %.1f V, sạc pin để robot không tự tắt giữa chừng' % v)
+
+    async def _wake_imu(self):
+        # the sensor object may be left from the last run while the chip lost power since: configure it every time
+        for _ in range(3):
+            try:
+                if self._imu is None:
+                    self._imu = Mpu6050()
+                else:
+                    self._imu.configure()
+                break
+            except OSError:
+                await asyncio.sleep_ms(100)
+        if self._imu is not None:
+            await asyncio.sleep_ms(50)   # the gyro needs about 30 ms to start after waking up
 
     def _port(self, p):
         if p in ('E1', 'e1'):
@@ -274,6 +332,8 @@ class VisionBot:
             await self.setup()
         while self._setting_up:
             await asyncio.sleep_ms(20)
+        if not self._ready:   # the setup() of another task failed
+            raise RuntimeError('VisionBot: ' + _NO_DRIVER)
 
     def _led(self, rgb):
         try:
@@ -291,6 +351,7 @@ class VisionBot:
             return
         self._led((40, 30, 0))
         best = None
+        woken = False
         for attempt in range(4):
             n = 0
             s = 0.0
@@ -314,13 +375,22 @@ class VisionBot:
                 lo = min(lo, r)
                 hi = max(hi, r)
                 await asyncio.sleep_ms(5)
-            if n < 50:
-                break
+            if n < 50 or hi == lo:
+                # no reading, or a constant one: the chip reset to sleep, or it is broken. Configure it again and
+                # measure once more before giving it up.
+                if woken:
+                    break
+                woken = True
+                _say('cảm biến góc đứng số hay không trả lời, cấu hình lại rồi đo lại')
+                try:
+                    self._imu.configure()
+                except OSError:
+                    pass
+                await asyncio.sleep_ms(100)
+                continue
             mean = s / n
             std = math.sqrt(max(0.0, sq / n - mean * mean)) / GYRO_LSB_PER_DPS
             span = (hi - lo) / GYRO_LSB_PER_DPS
-            if hi == lo:
-                break  # constant reading: frozen sensor
             if best is None or std < best[1]:
                 best = (mean, std)
             if std < 0.5 and span < 4:
@@ -481,7 +551,7 @@ class VisionBot:
                 if not self._moving:
                     idle = time.ticks_diff(_ms(), self._motion_end) > 500
                     self._imu_update(idle)
-                    if not self._gyro_ok and self._md is not None:
+                    if not self._gyro_ok and self._ready:
                         self._read_wheels()
             except Exception as e:
                 _say('lỗi đọc cảm biến: %s' % e)
@@ -1044,6 +1114,7 @@ class VisionBot:
         t_us = time.ticks_us()
         t0 = now
         reached = None
+        errs = 0
         limit = int(2 * (target / max(vw, 1)) * 1000 + 3000)
         while True:
             await asyncio.sleep_ms(4)
@@ -1053,7 +1124,13 @@ class VisionBot:
             try:
                 self._imu_update()
                 self._read_wheels()
+                errs = 0
             except OSError:
+                errs += 1
+                if errs > 20:
+                    _say('dừng vì mất kết nối với mạch động cơ')
+                    await self._finish(gen, 'i2c')
+                    return 'i2c'
                 continue
             now = _ms()
             tu = time.ticks_us()
@@ -1267,6 +1344,11 @@ class VisionBot:
         # brake now, then release (no holding); cuts any running command, also from another task.
         if not self._ready:
             self._gen += 1  # still cuts a running gripper command (it stops the gripper motor itself)
+            if self._md is not None:
+                try:
+                    self._md.stop(_BOTH)   # a setup() that failed may have left the wheels on their last duty
+                except OSError:
+                    pass
             return
         gen = self._claim()
         self._goal = None
@@ -1276,6 +1358,7 @@ class VisionBot:
         # synchronous emergency stop (app stop button, see stop_all()): all motors off, every command cut
         self._gen += 1
         self._moving = False
+        self._setting_up = 0   # Ctrl-C inside setup() leaves its task unfinished: the next run must not wait for it
         self._goal = None
         if self._md is not None:
             self._grip_off(self.grip_port)
@@ -1333,8 +1416,14 @@ class VisionBot:
 
     def _hw(self):
         # motor driver and IMU without the full setup (the gripper works before "khởi tạo Vision Bot")
-        if self._md is None:
-            self._md = MotorDriverV2()
+        t0 = _ms()
+        while self._md is None:
+            try:
+                self._md = MotorDriverV2()
+            except (OSError, RuntimeError) as e:
+                if time.ticks_diff(_ms(), t0) >= _MD_WAIT_MS:
+                    self._no_driver(e)
+                time.sleep_ms(50)
         if self._imu is None:
             try:
                 self._imu = Mpu6050()
