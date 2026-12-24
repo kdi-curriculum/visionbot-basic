@@ -217,6 +217,22 @@ def t_stop_wheels_yolo_import_first():
     return _wheels_case(PROGRAM_WHEELS_YOLO_FIRST)
 
 
+def t_stop_turn_wheel():
+    # debug block turn_wheel() cut by the app's Stop: both wheels off and standing
+    src = PROGRAM_WHEELS.replace('robot.set_wheels(20, 20)', "robot.turn_wheel('both', 'forward', 10, 50)")
+    r, out, t_stop, err, loop = run_program(src, 'turn_wheel', 1000)
+    try:
+        assert 'App stopped' in out and err is None, (out, err)
+        assert S.PLANT.u == [0, 0] and not any(S.PLANT.brake), (S.PLANT.u, S.PLANT.brake)
+        coast(1.0)
+        th = list(S.PLANT.th)
+        assert 90 < th[0] < 1800, th
+        coast(1.0)
+        assert S.PLANT.th == th and not r._moving and not r._spin, (th, S.PLANT.th)
+    finally:
+        cleanup(loop)
+
+
 def t_stop_gripper():
     r, out, t_stop, err, loop = run_program(PROGRAM_GRIPPER, 'gripper', 800)
     try:
@@ -398,7 +414,8 @@ def t_stop_all_still_works():
         cleanup(loop)
 
 
-TESTS = [t_guard_installed, t_reproduce_incident, t_stop_wheels, t_stop_wheels_yolo_import_first, t_stop_gripper,
+TESTS = [t_guard_installed, t_reproduce_incident, t_stop_wheels, t_stop_wheels_yolo_import_first, t_stop_turn_wheel,
+         t_stop_gripper,
          t_stop_gripper_each_port, t_next_program_uses_m3, t_stop_gripper_half_way_forgets_state,
          t_stop_firmware_lets_interrupt_through, t_second_ctrl_c_during_stop, t_stop_before_setup,
          t_program_end_stops_motors, t_stop_all_still_works]

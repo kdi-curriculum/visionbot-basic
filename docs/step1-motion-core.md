@@ -109,6 +109,7 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 - **Pin:** `setup()` đọc `battery()` của MDV2. Dưới 3 V: in cảnh báo công tắc nguồn tắt hoặc chưa cắm pin. Dưới 6,5 V: in cảnh báo pin yếu. Cả hai kèm số V, không chặn chương trình; đọc lỗi thì bỏ qua. Ngưỡng 6,5 V nằm dưới mức pin yếu 6,8 V của Q15/Q18, là mức thư viện vẫn phải chạy.
 - **Dừng app giữa lúc khởi tạo:** `stop_now()` bỏ cờ "đang khởi tạo", để lần chạy sau (không reset) không chờ mãi. asyncio còn giữ chương trình cũ và cho nó chạy tiếp ở lần sau, nên `setup()` cũ thấy mình đã bị cắt thì tự kết thúc (`CancelledError`), không chạy chồng với `setup()` mới. `stop()` khi `setup()` vừa hỏng vẫn gửi lệnh dừng hai bánh.
 - **Quay bằng encoder mà mất mạch động cơ:** đếm quá 20 lỗi thì dừng với `dừng vì mất kết nối với mạch động cơ` như ba vòng điều khiển kia (trước đó lệnh chạy mãi).
+- **Mạch động cơ chập chờn đúng lúc tắt bánh (24/12):** lệnh tắt hai bánh ở cuối lệnh hay khi lỗi được thử lại tới 5 lần, cách 5 ms. Trước đó chỉ thử một lần: hỏng thì lệnh trả `False` mà bánh vẫn quay. Mất hẳn kết nối thì vẫn không tắt được bánh từ phần mềm, phải tắt nguồn.
 - **Chưa làm:** đánh thức lại cảm biến góc khi nó đứng số **giữa lúc đang chạy**. Vẫn chuyển sang encoder như cũ tới lần `setup()` sau, vì trong lúc chip ngủ không biết robot đã quay bao nhiêu và gyro cần thời gian khởi động lại.
 
 ## Nhóm kiểm tra phần cứng (debug, 24/12)

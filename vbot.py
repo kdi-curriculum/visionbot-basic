@@ -790,6 +790,15 @@ class VisionBot:
                 lg.append((ms, round(self.left.pos, 1), round(self.right.pos, 1), round(self._heading, 2),
                            self.left.out, self.right.out))
 
+    def _wheels_off(self):
+        # the driver keeps its last duty for ever: on a bus glitch a failed "off" is tried again (as in _grip_off)
+        for _ in range(5):
+            try:
+                self._md.stop(_BOTH)
+                return
+            except Exception:
+                time.sleep_ms(5)
+
     async def _finish(self, gen, why, brake=_BOTH):
         # end of a command that still owns the motors: brake, then release (Q14)
         self.last_result = why
@@ -805,10 +814,7 @@ class VisionBot:
             self._imu_update()
             await asyncio.sleep_ms(5)
         if gen == self._gen:
-            try:
-                self._md.stop(_BOTH)
-            except OSError:
-                pass
+            self._wheels_off()
             self._moving = False
             self._motion_end = _ms()
 
@@ -820,10 +826,7 @@ class VisionBot:
             return await coro
         except Exception as e:
             if gen == self._gen:
-                try:
-                    self._md.stop(_BOTH)
-                except Exception:
-                    pass
+                self._wheels_off()
                 self._moving = False
                 self._motion_end = _ms()
             if isinstance(e, OSError):

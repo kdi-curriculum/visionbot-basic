@@ -265,6 +265,31 @@ async def t_i2c_lost(out):
     assert await r.turn_wheel('both', 'forward', 1, 30), r.last_result
 
 
+async def t_i2c_glitch_never_leaves_a_wheel_on(out):
+    # a loose cable: a duty write fails and so do the next ones, among them the stop that should end the command
+    for name in ('turn_wheel', 'move_distance'):
+        for fails in (1, 2, 3):
+            r = await robot_on()
+            left = [0]
+            for attr in ('set_motors_fine', 'set_motors'):
+                orig = getattr(r._md, attr)
+
+                def write(mask, duty, orig=orig):
+                    if left[0]:
+                        left[0] -= 1
+                        raise OSError(5)
+                    orig(mask, duty)
+
+                setattr(r._md, attr, write)
+            args = ('both', 'forward', 10, 30) if name == 'turn_wheel' else ('forward', 100, 30)
+            task = asyncio.create_task(getattr(r, name)(*args))
+            await asyncio.sleep_ms(1000)
+            assert S.PLANT.u != [0, 0]
+            left[0] = fails
+            assert await asyncio.wait_for(task, 30) is False and r.last_result == 'i2c', r.last_result
+            assert S.PLANT.u == [0, 0], ('still driven', name, fails, S.PLANT.u)
+
+
 async def t_auto_init_and_arguments(out):
     r = S.new_robot()
     assert await r.turn_wheel('left', 'forward', 1, 30)
@@ -334,6 +359,7 @@ async def t_battery(out):
 
 TESTS = [t_one_wheel, t_both_fraction, t_mark_10_revs, t_printed_line, t_repeat_no_drift, t_moved_by_hand_starts_there,
          t_stop_mid_way, t_new_command_replaces, t_replaces_move, t_blocked, t_stops_short_is_inexact, t_i2c_lost,
+         t_i2c_glitch_never_leaves_a_wheel_on,
          t_auto_init_and_arguments, t_straight_after, t_battery]
 
 
