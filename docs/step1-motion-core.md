@@ -12,7 +12,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`vbot_mdv2.py`](../vbot_mdv2.py) | Driver động cơ V2, chép từ `visionbot_espcam/mdv2.py` nhánh `fix/motion-control` (13293a1). Chỉ đổi phần import: không cần `constants.py` và `utility.translate` của Thuận, nên chạy được khi chưa cài thư viện của Thuận. Hằng cổng (`E1`, `M4`...) là số nguyên thường, không dùng `const()` |
 | [`vbot_imu.py`](../vbot_imu.py) | Đọc MPU6050 tối giản: gyro Z và gia tốc kế, đặt lọc 44 Hz, thang ±1000 độ/giây như `rnd/tools/main_ble.py` |
 | [`tests/sim_motion.py`](../tests/sim_motion.py) | Mô phỏng CPython cho logic lõi (22 bài) |
-| [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (15 bài, 24/12) |
+| [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (16 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |

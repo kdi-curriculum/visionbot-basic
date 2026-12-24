@@ -28,6 +28,8 @@ Blockly.Msg.VBOT_ANGLE_TOOLTIP = "Degrees turned since setup or reset, turning r
 Blockly.Msg.VBOT_RESET = "%1 reset distance and angle to 0";
 Blockly.Msg.VBOT_RESET_TOOLTIP = "Set the distance travelled and the robot angle back to 0.";
 
+Blockly.Msg.VBOT_SETUP_GRIPPER = "%1 set up gripper on port %2";
+Blockly.Msg.VBOT_SETUP_GRIPPER_TOOLTIP = "Choose the port of the gripper motor; without this block the gripper is on M3.";
 Blockly.Msg.VBOT_OPEN = "open";
 Blockly.Msg.VBOT_CLOSE = "close";
 Blockly.Msg.VBOT_GRIPPER = "%1 %2 gripper";

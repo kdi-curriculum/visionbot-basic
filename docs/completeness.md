@@ -32,7 +32,7 @@ Chú thích:
 | Q5 Quên khối khởi tạo thì tự khởi tạo, in nhắc | đã làm | chưa chạy | |
 | Q6 Sáu khối di chuyển (cm, độ, giây, chạy mãi, hai bánh, dừng) | đã làm | đã chạy | Khối đi N cm, quay N độ, chạy mãi, hai bánh, dừng: chạy trong app. Đi N giây: chỉ chạy qua bench (Python), chưa chạy bằng khối |
 | Q7 Quãng đường, góc quay, đặt lại | đã làm | đã chạy | Dùng trong chương trình đưa robot về chỗ xuất phát (`pos.py`, app 21/12) |
-| Q8 Một khối "[mở/đóng] càng", tự dừng theo rung IMU | đã làm | chưa chạy | Ngưỡng 0,009 g mới đo trên một robot (13/10). Q17 cần ít nhất 2 robot |
+| Q8 Một khối "[mở/đóng] càng", tự dừng theo rung IMU | đã làm | chưa chạy | Ngưỡng 0,009 g mới đo trên một robot (13/10). Q17 cần ít nhất 2 robot. 24/12: thêm khối chọn cổng (mặc định M3), đảo chiều, chưa chạy |
 | Q9 Càng tự dừng bánh trước khi chạy, nhớ trạng thái, siết một nhịp | đã làm | chưa chạy | Cách hiểu Q9 "chưa hỏi lại" (chờ Thắng xác nhận) |
 | Q10 Line 5 mắt: so mẫu, đọc một mắt | đã làm | đã chạy | Nhiều lượt dò line trong app. Số thô trên robot: nền khoảng 3.900, vạch 2.100 đến 2.600, nên ngưỡng 3.000 đúng. Chưa biết đèn trắng có làm đổi số không |
 | Q11 Siêu âm: hai khối, tự dò chân, lưu cặp chân, 999 khi hỏng | đã làm | chưa chạy | |

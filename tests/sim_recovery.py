@@ -210,6 +210,27 @@ async def t_stop_after_failed_setup(out):
     assert S.PLANT.u[0] == 0 and S.PLANT.u[1] == 0, S.PLANT.u
 
 
+async def t_gripper_port_kept_by_setup_reset_by_stop(out):
+    # setup(), also one that waits for the driver, keeps the port of setup_gripper(); the end of run_loop() (app Stop
+    # inside setup()) puts it back to M3 and does not block the next setup()
+    r = S.new_robot()
+    saved, vbot.robot = vbot.robot, r
+    try:
+        r.setup_gripper(vbot.M1)
+        md_off(300)
+        await r.setup()
+        assert r._ready and r.grip_port == vbot.M1, r.grip_port
+        old = asyncio.ensure_future(r.setup())
+        await asyncio.sleep_ms(300)
+        vbot._halt_motors()
+        assert r.grip_port == vbot.M3 and not r._setting_up, (r.grip_port, r._setting_up)
+        r.setup_gripper(vbot.M2)
+        await asyncio.wait_for(r.setup(), 10)
+        assert r._ready and r.grip_port == vbot.M2 and old.cancelled(), (r.grip_port, old)
+    finally:
+        vbot.robot = saved
+
+
 async def t_driver_lost_in_encoder_turn(out):
     r = S.new_robot()
     await r.setup()
@@ -262,7 +283,8 @@ async def t_battery_unreadable(out):
 TESTS = [t_imu_asleep_before_second_setup, t_imu_resets_during_setup, t_imu_answers_late, t_imu_stuck_for_good,
          t_driver_answers_late, t_driver_missing, t_driver_lost_before_second_setup,
          t_command_and_gripper_without_setup, t_two_tasks_and_setup_fails, t_setup_after_stop_during_setup,
-         t_old_program_wakes_up_after_stop, t_stop_after_failed_setup, t_driver_lost_in_encoder_turn, t_battery_warning, t_battery_unreadable]
+         t_old_program_wakes_up_after_stop, t_stop_after_failed_setup,
+         t_gripper_port_kept_by_setup_reset_by_stop, t_driver_lost_in_encoder_turn, t_battery_warning, t_battery_unreadable]
 
 
 async def run_all(names):

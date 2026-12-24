@@ -51,6 +51,7 @@ def main():
     if OHSTEM:
         return run_ohstem(loop, src)
     sys.modules['yolo_uno'] = types.SimpleNamespace(run_loop=lambda coro: loop.run_until_complete(coro))
+    S.PLANT.grip_port = S.vbot.M2                     # the sample program sets the gripper up on M2
     out = io.StringIO()
     t0 = S.sim_us()
     with contextlib.redirect_stdout(out):
@@ -70,6 +71,8 @@ def main():
     back = float(lines[-1])
     if not 8.0 <= back <= 10.5:
         errs.append('backed away to %.1f cm, wanted about 10 (object > 40 cm)' % back)
+    if r.grip_port != S.vbot.M2:
+        errs.append('gripper port %s' % r.grip_port)
     if r.grip_state != 'close' or S.PLANT.grip_pos != 0.0:
         errs.append('gripper not closed: %s %s' % (r.grip_state, S.PLANT.grip_pos))
     if S.PLANT.u != [0, 0] or S.PLANT.grip_u != 0:

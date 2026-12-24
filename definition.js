@@ -211,6 +211,27 @@ vbotPython("vbot_reset", function (block) {
 
 // ---------------------------------------------------------------- gripper (Q8, Q9)
 
+vbotStatement("vbot_setup_gripper", "VBOT_SETUP_GRIPPER", function () {
+  return [vbotIcon("gripper"),
+          { type: "field_dropdown", name: "PORT",
+            options: [["M1", "M1"], ["M2", "M2"], ["M3", "M3"], ["M4", "M4"]] }];
+}, "VBOT_SETUP_GRIPPER_TOOLTIP");
+
+// a Blockly dropdown starts on its first option: preselect M3, the port used without this block
+(function () {
+  var block = Blockly.Blocks["vbot_setup_gripper"];
+  var init = block.init;
+  block.init = function () {
+    init.call(this);
+    this.setFieldValue("M3", "PORT");
+  };
+})();
+
+vbotPython("vbot_setup_gripper", function (block) {
+  vbotImport();
+  return "robot.setup_gripper(" + block.getFieldValue("PORT") + ")\n";
+});
+
 vbotStatement("vbot_gripper", "VBOT_GRIPPER", function () {
   return [vbotIcon("gripper"), vbotDropdown("ACTION", [["VBOT_OPEN", "open"], ["VBOT_CLOSE", "close"]])];
 }, "VBOT_GRIPPER_TOOLTIP");

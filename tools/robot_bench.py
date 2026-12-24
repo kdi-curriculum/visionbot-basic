@@ -9,7 +9,8 @@
 #     "KQ trace=start rows=N cols=ms,l,r,h,dl,dr", then packets "KQ tr=<k> d=<row>;<row>..." (at most 180 chars),
 #     then "KQ trace=end rows=N packets=K". Row: ms, left and right wheel deg, heading deg, left and right duty %.
 # Step 2 (docs/step2-sensors.md):
-#   grip <open|close> | sonar probe | sonar read [n] | line [led 0|1] | color learn <name> | color check
+#   grip <open|close> | grip port <M1|M2|M3|M4> | sonar probe | sonar read [n] | line [led 0|1]
+#   color learn <name> | color check
 # Motion and gripper commands run as tasks so "stop" works while they run.
 import time
 import asyncio
@@ -227,7 +228,11 @@ async def _handle(text):
     elif c == 'trace':
         asyncio.create_task(_send_trace())
     elif c == 'grip':
-        asyncio.create_task(_grip(a[0]))
+        if a[0] == 'port':
+            robot.setup_gripper(a[1])
+            _send('KQ port=%s' % a[1])
+        else:
+            asyncio.create_task(_grip(a[0]))
     elif c in ('sonar', 'line', 'color'):
         await _sensor(c, a)
     elif c == 'stop':

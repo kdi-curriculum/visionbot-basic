@@ -57,6 +57,8 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
   - Nền: cách tự dừng của R&D ngày 13/10 (`rnd/tools/cang_tu_dung.py`). Đo độ rung IMU mỗi 100 ms; hai lần liên tiếp dưới 0,009 g thì coi là bị ghì và cắt điện; tối đa 3,5 giây.
   - Rủi ro: ngưỡng mới đo trên một robot; chỉ đúng khi robot đứng yên.
   - Kéo theo: bài 4 đổi phần kiến thức "mở, đóng theo thời gian". Cần đo ngưỡng rung trên nhiều robot. R&D có tài liệu công tắc hành trình cho càng (`rnd/notes/so-do-limit-switch-cang.html`, `mo-phong-limit-switch-cang.html`) nếu đo rung không ổn.
+  - **Thắng, 24/12:** "thêm lệnh khởi tạo càng ở cổng Mx. Nếu không khởi tạo thì mặc định là M3. Chiều quay của càng hiện tại cũng bị ngược". Thêm khối "khởi tạo càng ở cổng [M1/M2/M3/M4]" đứng đầu mục Càng kẹp (chọn sẵn M3); không có khối thì càng ở M3 (trước đó thư viện cứng ở M4).
+  - Chiều quay, theo quan sát của Thắng trên robot đang test ngày 24/12: khối "mở" ra đóng và ngược lại. Nay mở là duty âm, đóng là duty dương, cho mọi cổng. Số đo 13/10 trong `rnd` (+ là mở, trên M4) không còn đúng với robot này. Bản đã đảo CHƯA chạy trên robot; M1, M2 có quay cùng chiều với M3, M4 hay không cũng chưa đo.
 
 - **Q9 Càng khi robot đang chạy (21/12):** càng chỉ chạy khi robot đứng yên.
   - Cách hiểu (chưa hỏi lại): khối "mở càng" hay "đóng càng" tự dừng hai bánh, chờ robot đứng yên, rồi mới chạy càng và đo rung để tự dừng. Vì vậy không cần nhánh chạy theo thời gian khi bánh đang quay.

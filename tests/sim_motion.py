@@ -121,8 +121,10 @@ class Plant:
         self.imu_off_until = 0       # virtual us: the MPU6050 does not answer before this
         self.imu_stuck = False       # the gyro returns one value whatever is written to it
         self.mpu = dict(MPU_POWER_ON)  # MPU6050 configuration registers
-        # gripper on M4 (rnd/README.md 13/10: + opens; open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash)
-        self.grip_u = 0.0
+        # gripper (rnd/README.md 13/10: open ~2.0 s, close ~2.5 s at 60%, incl. ~0.5 s backlash). Sign as Thắng saw
+        # it on the robot 24/12: - opens, + closes (on 13/10, on M4, + opened)
+        self.out = {1: 0.0, 2: 0.0, 4: 0.0, 8: 0.0}   # duty on the M1..M4 outputs
+        self.grip_port = 4           # output the gripper motor is plugged into (M3)
         self.grip_pos = 0.0          # 0 closed .. 1 open
         self.grip_dir = 0            # direction of the last motion (backlash when it changes)
         self.grip_slack = 0.0        # s of backlash still to take up
@@ -140,6 +142,10 @@ class Plant:
         self.mpu = dict(MPU_POWER_ON)
         self.filter_on = False
 
+    @property
+    def grip_u(self):
+        return self.out[self.grip_port]
+
     def step(self):
         now = sim_us()
         while now - self.t > 0:
@@ -154,7 +160,7 @@ class Plant:
             self.grip_vib = 0.003
             self.grip_stall_ms = 0.0
             return
-        d = 1 if u > 0 else -1
+        d = -1 if u > 0 else 1       # +1 = towards open
         if d != self.grip_dir:
             self.grip_dir = d
             self.grip_slack = 0.45
@@ -277,8 +283,9 @@ class FakeDriver:
                 PLANT.pending.append((PLANT.t + int(PLANT.delay_s * 1e6), i, speed))
             else:
                 PLANT.u[i] = speed
-        if mask & 8:
-            PLANT.grip_u = speed
+        for p in PLANT.out:
+            if mask & p:
+                PLANT.out[p] = speed
 
     def set_motors_fine(self, mask, duty):
         # like the driver register: duty x 10, M1/M2/E1/E2 only
@@ -299,8 +306,8 @@ class FakeDriver:
 
     def _stop_esp(self, mask):
         # M3/M4 pins on the ESP32 itself: works without the I2C bus (vbot_mdv2.py)
-        if mask & 8:
-            PLANT.grip_u = 0
+        if mask in (4, 8):
+            PLANT.out[mask] = 0
 
     def battery(self):
         i2c_cost()
@@ -315,8 +322,9 @@ class FakeDriver:
         for i in _idx(mask):
             PLANT.u[i] = 0
             PLANT.brake[i] = True
-        if mask & 8:
-            PLANT.grip_u = 0
+        for p in PLANT.out:
+            if mask & p:
+                PLANT.out[p] = 0
 
     def get_encoder(self, motors=63):
         i2c_cost(2)
