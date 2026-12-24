@@ -2,7 +2,7 @@
 
 Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPython, chạy trong `asyncio` như các thư viện OhStem. Chưa có khối Blockly (bước 3). Thiết kế theo `docs/decisions.md`: Q3, Q5, Q6, Q7, Q14, Q15, Q17, Q18.
 
-**Trạng thái (22/12/2026): đã chạy trên robot một lượt pin đầy.** Tối 21/12 robot `ohstem-yolo-uno-ec34` (pin 7,3 đến 7,5 V) chạy bộ đo với code này, đo bằng camera: tốc độ 1, 2, 10, 50, 100; đi 30 cm; quay 90°, 180°, 360° mỗi góc 5 lần; giả hỏng gyro. Chưa đo: 100 cm, chặn bánh, pin yếu, đo bằng thước. Kết quả đối chiếu Q18: `docs/completeness.md`. PR #4 (`fix/smooth-low-speed`) sửa bộ điều khiển bánh theo số đo này.
+**Trạng thái (22/12/2026): đã chạy trên robot một lượt pin đầy.** Quay êm (24/12, mục Q3 dưới) mới kiểm trên mô phỏng, chưa chạy trên robot. Tối 21/12 robot `ohstem-yolo-uno-ec34` (pin 7,3 đến 7,5 V) chạy bộ đo với code này, đo bằng camera: tốc độ 1, 2, 10, 50, 100; đi 30 cm; quay 90°, 180°, 360° mỗi góc 5 lần; giả hỏng gyro. Chưa đo: 100 cm, chặn bánh, pin yếu, đo bằng thước. Kết quả đối chiếu Q18: `docs/completeness.md`. PR #4 (`fix/smooth-low-speed`) sửa bộ điều khiển bánh theo số đo này.
 
 ## File
 
@@ -15,6 +15,7 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 | [`tests/sim_recovery.py`](../tests/sim_recovery.py) | Khởi tạo và hồi phục: MPU ngủ, mạch động cơ không trả lời, pin yếu (16 bài, 24/12) |
 | [`tests/sim_smooth.py`](../tests/sim_smooth.py) | Bảng độ mượt của bánh (đứng yên lâu nhất, dao động tốc độ, lắc hướng) trên mô hình có ma sát dính rồi trượt (22/12) |
 | [`tests/sim_drive.py`](../tests/sim_drive.py) | Đi thẳng trên mô hình robot khớp theo trace 24/12: không dao động, không giật lùi cuối lệnh, sai quãng, quay, tốc độ thấp, lệnh phanh lỗi, dừng êm của đi theo giây và `stop()` (24 bài, 24/12) |
+| [`tests/sim_turn.py`](../tests/sim_turn.py) | Quay tại chỗ êm trên mô hình robot 24/12: vượt đích, lùi lại, quay ngược bánh, số đợt điện cuối lệnh, gia tốc góc, `stop()` giữa lệnh quay (3 bài kiểm, 1 bài báo thời gian, 24/12) |
 | [`tests/sim_debug.py`](../tests/sim_debug.py) | `turn_wheel()` và `battery()` trên mô phỏng kê bánh (24/12) |
 | [`tests/sim_bench.py`](../tests/sim_bench.py) | Chạy thử `tools/run_tests.py` và `tools/robot_bench.py` trên mô phỏng, giả BLE và giả người đo |
 | [`tools/vbot_link.py`](../tools/vbot_link.py) | Nối BLE (Linux và Windows), nạp code vào RAM qua raw REPL, gửi lệnh |
@@ -44,7 +45,7 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 |---|---|---|---|
 | `setup(left, right)` | khởi tạo Vision Bot bánh trái [E1] bánh phải [E2] | có (khoảng 1,2 giây) | |
 | `move_distance(dir, cm, speed)` | di chuyển [tới/lùi] [30] cm tốc độ 50 | có | `True` khi tới đích; `False` khi bị cắt, bị chặn, hết giờ |
-| `turn_angle(dir, deg, speed)` | quay [trái/phải] [90] độ tốc độ 50 | có | như trên; `False` cả khi còn sai quá 2 độ sau 8 xung chốt |
+| `turn_angle(dir, deg, speed)` | quay [trái/phải] [90] độ tốc độ 50 | có | như trên; `False` cả khi còn sai quá 2 độ sau 3 lần đẩy tiếp |
 | `move_time(dir, s, speed)` | di chuyển [...] tốc độ 50 trong [2] giây | có (thêm đoạn giảm tốc khi đi tới, lùi nhanh hơn 130 độ bánh/giây) | `True` khi hết giờ bình thường |
 | `move(dir, speed)` | di chuyển [...] tốc độ 50 | không | |
 | `set_wheels(l, r)` | bánh trái [_] bánh phải [_] | không | hai số 0 thì phanh rồi nhả |
@@ -103,11 +104,11 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 
 **Đi thẳng (Q3).** Hai bánh bám chung một tiến độ (tăng tốc, giảm tốc theo căn bậc hai quãng còn lại), encoder đo quãng đường, dừng như mục trên. Gyro giữ hướng: lệch hướng cộng một độ lệch vị trí ngược nhau vào tham chiếu hai bánh (P 1, I 3 độ bánh mỗi độ robot, tích phân tối đa 30 độ × giây, độ lệch tối đa 60 độ bánh; trước 22/12 là I 2, tích phân 5, độ lệch 30). Phanh giữ 150 ms rồi nhả (Q14). Sửa 22/12 vì robot 21/12 lùi 20 cm tốc độ 10 xoay trái 10 độ, trong khi hai bánh đã lái phải tương đương 10 độ: thân xe trượt khoảng 1 độ mỗi cm khi lùi, tích phân cũ bị chặn ở 10 độ bánh nên không kéo lại được.
 
-**Quay tại chỗ (Q3).** Ba pha, nền là `quay()` của `main_ble.py` đo ngày 14/10:
+**Quay tại chỗ (Q3).** Ba pha. Quay êm (24/12): **chỉ kiểm trên mô phỏng, chưa chạy trên robot.** Trước 24/12 pha 3 là xung chốt hai chiều của `main_ble.py` (14/10); trên mô hình robot 24/12 nó vượt đích 3 đến 8 độ, lùi lại 8 đến 23 độ, 2 đến 5 đợt điện ở 20% cuối góc.
 
-1. Hai bánh bám tham chiếu ngược chiều, chung một tiến độ (từ 22/12): bánh nhanh chờ khi bánh kia tụt quá `turn_sync` (20 độ bánh), để robot quay quanh giữa trục. Robot 21/12 quay 180 độ thì bánh quay lùi chỉ đi được một nửa bánh quay tới (519 so với -245 độ), trục bánh trôi 4 đến 8 cm. Tốc quay lệnh giảm theo góc còn lại đo bằng gyro (`sqrt(2 × 250 × góc còn lại)`), nên tốc độ 100 vẫn chậm lại gần đích (Q15). Gyro thấy robot quay nhanh hơn lệnh quá 15 độ/giây thì ngắt điện, thả trôi (lỗi lố 14/10).
-2. Phanh sớm khi góc còn lại nhỏ hơn tốc quay × `lead` (bắt đầu 0,06 giây, tự học sau mỗi lần), chờ robot đứng yên.
-3. Chốt: xung ngắn 35% dài 30 ms + 15 ms mỗi độ sai (tối đa 150 ms), theo chiều còn thiếu, tới khi sai dưới 1 độ, tối đa 8 xung. Xung không nhích được thì tăng 5%; nhích quá đích thì xung ngắn lại một nửa.
+1. Hai bánh bám tham chiếu ngược chiều, chung một tiến độ (từ 22/12), để robot quay quanh giữa trục. Robot 21/12 quay 180 độ thì bánh quay lùi chỉ đi được một nửa bánh quay tới (519 so với -245 độ), trục bánh trôi 4 đến 8 cm. Tham chiếu chờ khi bánh chậm tụt quá `turn_sync` (20 độ bánh); bánh nhanh hơn bánh kia từ `turn_lead` (10 độ bánh) thì điện của nó giảm dần, tới `turn_sync` thì bằng 0 (trước 24/12: cắt hẳn ở `turn_sync`; cắt hẳn sớm hơn thì bánh đứng rồi khởi động lại có cú giật, cắt muộn thì trục trôi). Tốc quay lệnh giảm theo góc còn lại đo bằng gyro: `sqrt(turn_min_dps² + 2 × turn_decel × (góc còn lại − turn_end_deg − tốc quay × turn_pred_s))`, với 150 độ/giây², 30 độ/giây, 8 độ, 0,4 giây. Số trừ `tốc quay × turn_pred_s` là quãng robot còn lao trong lúc motor chậm chạp (khoảng 0,3 giây) chưa kịp giảm, nên robot giảm tốc sớm hơn; 8 độ cuối đi ở 30 độ/giây (bánh khoảng 75 độ/giây, trên `pulse_dps`, nên không chạy theo xung). Khi robot quay nhanh hơn lệnh, tham chiếu chỉ được đi trước bánh chậm một chút (`turn_ref_s` 0,1 giây theo tốc độ, ít nhất 4 độ bánh): bánh nhả điện ra thay vì đuổi theo tham chiếu đã chạy trước. Gyro thấy robot quay nhanh hơn lệnh quá `overspeed` (60 độ/giây, trước 15) thì ngắt điện, thả trôi.
+2. Phanh khi góc còn lại nhỏ hơn tốc quay × `lead` + 0,3 độ, chờ robot đứng yên, học `lead` từ quãng trôi. `lead` bắt đầu 0,15 giây (trước 0,06): lần quay đầu dừng thiếu rồi đẩy tiếp, không vượt đích. Robot 21/12 học được 0,05 đến 0,06 giây.
+3. Còn thiếu từ `tol` (1 độ): đẩy tiếp **cùng chiều quay**, điện bắt đầu `creep_duty` 15%, tăng `creep_rate` 40%/giây trong lúc robot còn quay chậm hơn 15 độ/giây, nhanh hơn 30 độ/giây thì thả điện; phanh lại khi quãng trôi (tốc quay × `lead`) chạm đích. Tối đa `nudges` 3 lần, mỗi lần tối đa 1,5 giây. Vượt đích thì để nguyên, **không bao giờ quay ngược**. Sai quá 2 độ thì trả `False` (`inexact`).
 
 Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `turn_ratio` (độ bánh mỗi độ robot, bắt đầu 2,74; lý thuyết không trượt 116,6 / 65 = 1,79).
 
@@ -158,6 +159,19 @@ Bản sửa trên mô hình (**chỉ mô phỏng, chưa chạy trên robot**), t
 - Sau 3 giây chạy, tốc độ bánh dao động tối đa 5% tốc độ đặt.
 - Quay bằng cảm biến góc: trong 138 lượt có một lượt 180 độ lệch 2,1 độ (mức ±2), ở trễ 60 ms, `gain` −20%. Bản cũ cũng thỉnh thoảng lệch quá 2 độ trên mô hình (3 trên 966 lượt, bản mới 5 trên 966, lớn nhất 2,4 độ).
 - Tốc độ 1 và 2: ở trễ tới 30 ms bánh đứng dưới 1 giây. Ở trễ 60 ms tốc độ 2 đứng 1,1 giây (**không đạt Q18, bản cũ cũng vậy**; phần xung không sửa lần này).
+
+**Quay êm (24/12, `tests/sim_turn.py`, chỉ mô phỏng, chưa chạy trên robot).** Mô hình robot 24/12 (`robot24`, khớp theo trace ĐI THẲNG; lúc quay lốp chà ngang sàn chưa có trong mô hình) với `tau_brake` 0,08 giây (giả định), trễ 0, 30, 60 ms, `gain` ±20%, pin 6,8 và 8,2 V, tốc độ 20, 30, 50, 80, góc 30, 90, 180, 360, phải rồi trái: 576 lượt. "Vượt" là phần quá đích xa nhất, "lùi" là phần quay ngược lại từ chỗ xa nhất, "đợt điện" là số đoạn có điện sau 70% góc, "gia tốc" là gia tốc góc lớn nhất của robot sau 70% góc (cửa sổ 30 ms).
+
+| | Trước (xung chốt hai chiều) | Quay êm |
+|---|---|---|
+| Lượt không đạt (vượt hay lùi quá 1 độ, quay ngược bánh, sai ngoài Q18) | 489/576 | 4/576 (đều ở trễ 60 ms, `gain` +20%, 8,2 V; một lượt 180 độ sai 2,3 độ) |
+| Vượt đích lớn nhất | 11,0 độ | 2,3 độ (ngoài 4 lượt trên: 0,8) |
+| Lùi lại lớn nhất | 33,6 độ | 0 |
+| Đợt điện sau 70% góc, trung bình | 3,2 | 1,3 |
+| Gia tốc góc lớn nhất sau 70% góc | 1.833 độ/giây² | 1.203 độ/giây² |
+| Thời gian ở tốc độ 50: 30 / 90 / 180 / 360 độ | 2,5 / 2,4 / 2,8 / 3,0 giây | 1,4 / 2,0 / 2,7 / 3,7 giây |
+
+Thêm các biến thể mô hình lúc quay (tác dụng phanh 0,03 / 0,08 / 0,15 giây, thân robot theo bánh trễ 0,03 / 0,08 giây, lốp chà thêm 0 / 10 / 20% ma sát, bánh thả trôi tắt dần 0,3 / 0,6 giây; 4.608 lượt): trước 2.123 lượt không đạt, nay 91 (đều chỉ vượt 1 đến 2,5 độ, không lượt nào lùi lại). Biến thể khớp nhất với số đo robot 21/12 (90 độ tốc độ 50 mất 1,2 đến 1,3 giây, `lead` học được 0,05 đến 0,06 giây) là thân robot trễ 0,03 giây: ở đó quay êm **chậm hơn** bản cũ, 90 độ 2,2 so với 1,3 giây, 360 độ 3,8 so với 2,5 giây, vì giảm tốc sớm và 8 độ cuối đi chậm. Trên robot cần đo lại thời gian, góc vượt, và nếu quá chậm thì tăng `turn_decel`, giảm `turn_pred_s`, `turn_end_deg`. Quay theo encoder khi gyro hỏng không đổi (`t_encoder_turns_stop`).
 
 **Dừng êm (24/12, `tests/sim_drive.py`, 12 bài mới, chỉ mô phỏng).** Mô hình robot 24/12 với `tau_brake` 0,08 giây (giả định), trễ 0 đến 60 ms, `gain` ±20%, pin 6,8 và 8,2 V, ma sát và `tau` khác, tốc độ 10, 30, 50, 80, 100. Gia tốc hãm là mức giảm lớn nhất của tốc độ bánh trung bình giữa hai cửa sổ liên tiếp 75 ms. "Trôi" là quãng robot đi thêm từ lúc hết giờ hay gọi `stop()` tới khi đứng; "hơn phanh gấp" là chênh với `soft_stop` 0 trên cùng robot.
 
@@ -249,12 +263,13 @@ Sai số dừng trên mô phỏng sau 10 vòng, tốc độ 5, 30, 100 (sáu mô
 | `soft_stop`, `soft_dps`, `soft_decel`, `soft_deg`, `soft_lag`, `soft_ff`, `soft_wait_ms` | 1, 130 độ/giây, 950 độ/giây², 300 độ, 0,18 giây, 0,17 giây, 25 ms | 24/12: dừng êm của `move_time` và `stop()`; chỉnh trên mô phỏng (`tests/sim_drive.py`), chưa thử trên robot; 130 là ngưỡng của bản thử giảm điện |
 | `kh`, `kh_i`, `kh_max`, `kh_i_max` | 1, 3, 60 độ bánh, 30 độ × giây | Mô phỏng; 22/12 nâng I và các giới hạn theo số đo lùi 21/12 (trước: 1, 2, 30, 5) |
 | `turn_sync` | 20 độ bánh | 22/12, phải lớn hơn ngưỡng 15 độ của phát hiện bánh bị chặn |
+| `turn_lead` | 10 độ bánh | 24/12, mô phỏng (`tests/sim_motion.py` `t_turn_axle_stays`, `tests/sim_drive.py` `t_robots_turns`) |
 | `gyro_scale` | 1 | 22/12, chờ đo bằng camera |
 | `stall_ms` | 2.000 ms | Q3 (thời gian tối đa), giống `fix/motion-control` |
 | `turn_ratio` | 2,74 (tự học) | `main_ble.py` QK 2,5 với bánh 80 mm; đổi sang 65 mm và trượt 1,5 lần ra 2,6 (độ bánh theo 1.152 xung/vòng); 24/12 nhân 1152/1092, số xung mỗi độ robot giữ nguyên |
-| `turn_decel`, `overspeed` | 250 độ/giây², 15 độ/giây | `main_ble.py` (A_HAM, VTH) |
-| `lead` | 0,06 giây (tự học) | `fix/motion-control` `turn_settings(lead=0.06)` |
-| `nudge_*` | 35%, 30 + 15 ms/độ, tối đa 150 ms, 8 xung | `main_ble.py` pha chốt (DMIN 35, XUNG0 30, XUNG_DO 15) |
+| `turn_decel`, `turn_min_dps`, `turn_end_deg`, `turn_pred_s`, `turn_ref_s`, `overspeed` | 150 độ/giây², 30 độ/giây, 8 độ, 0,4 giây, 0,1 giây, 60 độ/giây | 24/12, quay êm, chỉnh trên mô phỏng (`tests/sim_turn.py`), chưa thử trên robot (trước: `turn_decel` 250, `turn_min_dps` 15, `overspeed` 15 theo `main_ble.py`) |
+| `lead` | 0,15 giây (tự học) | 24/12, cao để lần đầu dừng thiếu; robot 21/12 học được 0,05 đến 0,06 (trước 0,06 theo `fix/motion-control`) |
+| `creep_duty`, `creep_rate`, `nudge_duty_max`, `nudges` | 15%, 40%/giây, 70%, 3 lần | 24/12, đẩy tiếp cùng chiều, mô phỏng (thay xung chốt `nudge_*` 35%, 30 + 15 ms/độ, 8 xung của `main_ble.py`) |
 | `tol` | 1 độ | Q3 |
 
 ## Kiểm khi chưa có robot (21/12/2026)

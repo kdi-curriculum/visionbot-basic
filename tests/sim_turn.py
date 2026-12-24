@@ -143,7 +143,28 @@ async def t_time():
     return 'tốc độ 50, trung bình: ' + ', '.join(parts)
 
 
-TESTS = [t_no_overshoot_no_turning_back, t_few_pushes_no_jerk, t_time]
+async def t_stop_mid_turn():
+    # stop() during turn_angle (turning, slowing down, pushing on): the wheels get no duty from then on (motor delay 30 ms)
+    res = []
+    for at in (0.4, 1.2, 1.9):
+        r = await D.robot(None, None, delay=0.03)
+        S.PLANT.tau_brake = TAU_BRAKE
+        task = asyncio.create_task(r.turn_angle('right', 90, 30))
+        await asyncio.sleep(at)
+        t0 = S.sim_us()
+        await r.stop()
+        rows = []
+        rec = asyncio.create_task(record(rows))
+        await asyncio.sleep(0.5)
+        rec.cancel()
+        ok = await task
+        late = [x[0] - t0 / 1000 for x in rows if (x[3] or x[4]) and x[0] > t0 / 1000 + 70]   # 60 ms motor delay
+        assert ok is False and not late, (at, ok, late[:3])
+        res.append('%.1f s: %.0f độ' % (at, S.PLANT.heading))
+    return 'stop() khi quay 90 độ, sau 70 ms không còn điện: ' + ', '.join(res)
+
+
+TESTS = [t_no_overshoot_no_turning_back, t_few_pushes_no_jerk, t_time, t_stop_mid_turn]
 
 
 async def run_all(names):
