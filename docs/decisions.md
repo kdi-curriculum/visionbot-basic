@@ -105,7 +105,7 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
   - 100 ≈ 200 RPM (≈ 68 cm/giây; động cơ danh định 300 RPM, PPR 6, tỉ số 48, bánh 65 mm). Đây là số tạm: chốt sau khi đo lúc pin yếu (≈ 6,8 V), sao cho pin yếu vẫn đạt và encoder còn dư lực để bù.
   - Tốc độ nhỏ (10) vẫn quay được: encoder tự vượt vùng chết 30–35% duty.
   - Quay N độ tự giảm tốc khi gần đích, dù HS chọn tốc độ 100.
-  - Bổ sung sau Q16: tốc độ 1–2 vẫn phải chạy. Bám theo góc encoder (chế độ `position`), không dùng PID tốc độ: góc tham chiếu tăng chậm, bánh tụt lại thì duty tăng dần tới khi bánh nhúc nhích. 1% ≈ 2 RPM ≈ 12 độ bánh/giây, encoder 288 xung/vòng (6 × 48) ≈ 10 xung/giây, nên đo được. Rủi ro: chạy giật (dính rồi trượt); cần đo trên robot.
+  - Bổ sung sau Q16: tốc độ 1–2 vẫn phải chạy. Bám theo góc encoder (chế độ `position`), không dùng PID tốc độ: góc tham chiếu tăng chậm, bánh tụt lại thì duty tăng dần tới khi bánh nhúc nhích. 1% ≈ 2 RPM ≈ 12 độ bánh/giây, encoder 288 xung/vòng (6 × 48) ≈ 10 xung/giây, nên đo được (số dự tính lúc chốt; đo 24/12 là khoảng 1.092 xung X4 mỗi vòng, `docs/gearbox.md` mục 2). Rủi ro: chạy giật (dính rồi trượt); cần đo trên robot.
   - Kẹp 0–100; khối có chọn hướng lấy trị tuyệt đối khi gặp số âm; "bánh trái _ bánh phải _" nhận -100 đến 100.
 
 - **Q16 Repo (21/12):** `kdi-curriculum/visionbot-basic`, public (OhStem cài extension bằng link GitHub). Chưa tạo; Thắng là admin org. Clone trên máy: `~/projects/visionbot/visionbot-basic/` (git riêng). Tên file Python khác thư viện Thuận để không ghi đè (tên cụ thể chốt khi viết).

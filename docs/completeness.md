@@ -105,9 +105,9 @@ Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở 
 
 ## Cần chạy trên robot thật
 
-Việc tay của Thắng đã ghi trong `results/handoff/BAN-GIAO.md` vẫn giữ (thước 30 cm, quay tay bánh 10 vòng, giữ bánh, pin yếu). Danh sách đủ:
+Việc tay của Thắng đã ghi trong `results/handoff/BAN-GIAO.md` vẫn giữ (thước 30 cm, giữ bánh, pin yếu; quay bánh 10 vòng đã đo 24/12). Danh sách đủ:
 
-- **Bước 1, sau khi chốt PR #4:** đo lại bằng thước đi 30 cm tới và lùi, vì camera và encoder đang lệch nhau khoảng 10%. Quay tay bánh 10 vòng để chốt 1.152 hay 1.170 xung mỗi vòng. Đi 100 cm (cần chỗ dài 1,3 m). Chặn bánh trái, bánh phải. Đo lại quay 180°. Đo tốc độ 1 bằng bản cuối của PR #4. Làm lại toàn bộ lúc pin yếu (khoảng 6,8 V). Đo tốc tối đa để chốt `RPM_AT_SPEED_100` (`gearbox.md` mục 6).
+- **Bước 1, sau khi chốt PR #4:** đo lại bằng thước đi 30 cm tới và lùi, vì camera và encoder lệch nhau khoảng 10% (tính với 1.152; theo 1.092 còn 3 đến 6% khi tiến). Số xung mỗi vòng đã chốt 24/12 là 1.092 (`gearbox.md` mục 2), đo thêm trên robot khác. Đi 100 cm (cần chỗ dài 1,3 m). Chặn bánh trái, bánh phải. Đo lại quay 180°. Đo tốc độ 1 bằng bản cuối của PR #4. Làm lại toàn bộ lúc pin yếu (khoảng 6,8 V). Đo tốc tối đa để chốt `RPM_AT_SPEED_100` (`gearbox.md` mục 6).
 - **Bước 2** (`run_tests.py --step 2`): đo càng trên ít nhất 2 robot, mỗi robot cả pin đầy và pin yếu (ngưỡng rung 0,009 g). Siêu âm: dò chân, đo ở 10, 30, 50 cm. Màu: học rồi so chéo 5 màu, lấy số để thay bảng màu có sẵn. Line: đọc số khi đèn trắng tắt và khi bật.
 - **Bước 3, trong app:** chạy bằng khối các phần còn thiếu (đi N giây, càng, siêu âm, màu, sự kiện nút BOOT dừng, nút dừng của app tắt bánh và càng). Xem ô nhóm VISION BOT có icon không khi cài bằng link từ `main`.
 - **Khởi tạo:** lắc robot lúc hiệu chỉnh (đèn đỏ, hiệu chỉnh lại); bỏ khối khởi tạo (in nhắc, tự khởi tạo).

@@ -44,7 +44,10 @@ _GRIP_DEFAULT = M3  # gripper motor (DC motor + lead screw, no encoder, no end s
 
 WHEEL_DIAMETER_MM = 65.0   # robot ohstem-yolo-uno-ec34, 29/11/2026 (main_ble.py used 80 mm: encoder read 20-30% long)
 WHEEL_TRACK_MM = 116.6
-TICKS_PER_REV = 1152       # 6 PPR x 48 gear ratio x 4 (driver decodes X4)
+# Encoder ticks per wheel revolution. Measured on the robot 24/12/2026: 1091 to 1094 over 5 and 10 revolutions. 1092 =
+# 6 PPR x 45.5 gear ratio x 4 (driver decodes X4); the ratio is inferred from that number, the teeth were not counted
+# (docs/gearbox.md section 2).
+TICKS_PER_REV = 1092
 RPM_AT_SPEED_100 = 200     # Q15: provisional, to be fixed after measuring at low battery
 DEG_S_PER_SPEED = RPM_AT_SPEED_100 * 6 / 100   # wheel deg/s for speed 1 (200 RPM = 1200 deg/s)
 
@@ -141,7 +144,7 @@ class VisionBot:
             'pulse_stretch': 3.0,  # a wheel behind by k steps gets pulses k times longer, at most this
             # above pulse_dps (22/12 fit to the robot trace 21/12, see _wheel_out)
             'run_left': 27.5, 'run_right': 27.5,  # %: duty that keeps a turning wheel just moving
-            'curve_a': 250.0,      # deg/s per sqrt(% above run): 30% -> 395 deg/s, 33% -> 586, 40% -> 884
+            'curve_a': 264.0,      # deg/s per sqrt(% above run): 30% -> 417 deg/s, 33% -> 619, 40% -> 933
             'curve_right': 0.92,   # right wheel curve_a factor (29/11: left wheel about 10% faster)
             'kpw': 3.0,            # wheel deg/s per deg of lag
             'kp_run': 0.6,         # % per deg of lag, added to the duty from the curve
@@ -166,7 +169,7 @@ class VisionBot:
             # (360: +2.7 deg); try 1.0075 to 1.01 after a camera check
             'gyro_scale': 1.0,
             'turn_sync': 20.0,     # wheel deg: in a turn the faster wheel waits when the other is this far behind
-            'turn_ratio': 2.6,     # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
+            'turn_ratio': 2.74,    # wheel deg per robot deg incl. slip (learned; theory 116.6/65 = 1.79)
             'turn_max_dps': 300.0, 'turn_accel': 400.0, 'turn_decel': 250.0, 'turn_min_dps': 15.0,
             'overspeed': 15.0,     # deg/s: gyro faster than the command by this much -> coast
             'lead': 0.06,          # s: brake when remaining angle < gyro rate * lead (learned)
@@ -696,7 +699,7 @@ class VisionBot:
             # and turns it into duty with the measured motor curve, speed = curve_a * sqrt(duty - run):
             #   duty = run + (w_cmd / curve_a)^2
             # run (27.5%) is the duty that keeps a turning wheel just moving; dead (26-28%) only starts it.
-            # Before: duty = kv * v + kp * e + dead + boost. On the robot 33% already gives 600 deg/s, so that
+            # Before: duty = kv * v + kp * e + dead + boost. On the robot 33% already gives about 630 deg/s, so that
             # feed forward (46%) ran the wheel ahead, the "push back" branch then gave -36..-43%: both wheels swung
             # in opposite phase every ~360 ms, the robot rocked 8.6 deg at speed 50.
             w.ph = 1.0

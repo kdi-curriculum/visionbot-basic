@@ -68,7 +68,7 @@ async def _sleep_ms(ms):
 
 asyncio.sleep_ms = _sleep_ms
 
-TICKS = 1152
+TICKS = 1092       # encoder ticks per wheel revolution of the robot (measured 24/12)
 LSB = 32.8
 
 
@@ -453,6 +453,22 @@ async def t_forward_30(out):
     return 'thật %.2f cm, %d ms' % (PLANT.distance(), el)
 
 
+async def t_distance_measured_wheel(out):
+    # the wheel measured on the robot 24/12 has 1092 ticks per revolution: 80 cm asked is 80 cm travelled
+    # (PLANT.distance() is the true wheel angle; with TICKS_PER_REV = 1152 the robot would drive 84.4 cm)
+    global TICKS
+    old, TICKS = TICKS, 1092
+    try:
+        r = new_robot()
+        await r.setup()
+        ok = await r.move_distance('forward', 80, 30)
+        assert ok and r.last_result == 'done', r.last_result
+        assert abs(PLANT.distance() - 80) <= 1.0, PLANT.distance()
+    finally:
+        TICKS = old
+    return 'thật %.2f cm' % PLANT.distance()
+
+
 async def t_forward_100_heading_hold(out):
     r = new_robot()
     await r.setup()
@@ -701,7 +717,7 @@ async def t_gyro_fault(out):
     finally:
         vbot.Mpu6050 = FakeImu
     assert ok and not r._gyro_ok and 'không thấy cảm biến góc' in out.text()
-    res.append('không có gyro: %.1f độ (bù trượt mặc định 2,6, mô hình 2,4)' % PLANT.heading)
+    res.append('không có gyro: %.1f độ (bù trượt mặc định 2,74, mô hình 2,4)' % PLANT.heading)
     return '; '.join(res)
 
 
@@ -938,7 +954,8 @@ async def t_restart_without_reset(out):
     assert ok and abs(r.angle() - 90) < 3, r.angle()
 
 
-TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_forward_100_heading_hold, t_backward_20,
+TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_distance_measured_wheel,
+         t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
          t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_slip_is_not_gyro_fault,
          t_heading_hold_drift, t_turn_axle_stays, t_clamp_and_abs, t_readings,
