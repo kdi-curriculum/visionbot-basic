@@ -41,23 +41,15 @@ class MovingWorld(F.World):
 
 
 def main():
-    # twice: with the soft end of stop() and move_time() off (the stop distances below were written for the hard
-    # brake and stay as they were), then on (it runs on further after the stop, docs/step1-motion-core.md: the
-    # distances are only printed, tests/sim_drive.py judges the soft stop)
     src = open(PROGRAM, encoding='utf-8').read()
-    return max(run(src, 0), run(src, 1))
-
-
-def run(src, soft):
     loop = S.VirtualLoop()
     asyncio.set_event_loop(loop)
     S.vbot.robot = S.new_robot()
-    S.vbot.robot.p['soft_stop'] = soft
     F.WORLD = MovingWorld()
     F.WORLD.surface = (6525, 5160, 3315)              # red (Thuan's chromaticity x 15000)
     F.WORLD.line_raw = [3900, 2000, 1600, 3900, 3900]  # line under S2, S3
     if OHSTEM:
-        return run_ohstem(loop, src, soft)
+        return run_ohstem(loop, src)
     sys.modules['yolo_uno'] = types.SimpleNamespace(run_loop=lambda coro: loop.run_until_complete(coro))
     S.PLANT.grip_port = S.vbot.M2                     # the sample program sets the gripper up on M2
     out = io.StringIO()
@@ -82,8 +74,10 @@ def run(src, soft):
     if lines[-3] != '1' or abs(float(lines[-2]) - 20) > 1.5:
         errs.append('line_read(3) / sonar_cm() printed %r' % lines[-3:-1])
     back = float(lines[-1])
-    if not soft and not 8.0 <= back <= 10.5:
-        errs.append('backed away to %.1f cm, wanted about 10 (object > 40 cm)' % back)
+    # stop() slows the robot down first (docs/step1-motion-core.md), so it may run on 5 cm further than the sensor
+    # says at speed 30 (the hard brake: 8.0 to 10.5)
+    if not 8.0 - 5.0 <= back <= 10.5:
+        errs.append('backed away to %.1f cm, wanted about 10 (object > 40 cm), 5 cm further at most' % back)
     if r.grip_port != S.vbot.M2:
         errs.append('gripper port %s' % r.grip_port)
     if r.grip_state != 'close' or S.PLANT.grip_pos != 0.0:
@@ -95,14 +89,13 @@ def run(src, soft):
     if any('VisionBot:' in l and 'lỗi' in l for l in lines):
         errs.append('library error printed')
     if errs:
-        print('FAIL sim_blocks (soft_stop %d): ' % soft + '; '.join(errs))
+        print('FAIL sim_blocks: ' + '; '.join(errs))
         return 1
-    print('PASS sim_blocks (soft_stop %d): chương trình mẫu chạy hết trong %.1f giây ảo, %d dòng in, lùi tới %.1f cm' % (
-        soft, ms / 1000, len(lines), back))
+    print('PASS sim_blocks: chương trình mẫu chạy hết trong %.1f giây ảo, %d dòng in' % (ms / 1000, len(lines)))
     return 0
 
 
-def run_ohstem(loop, src, soft):
+def run_ohstem(loop, src):
     # the app's own wrapper: setup() then main() idles forever; stop once the idle loop has run 10 times
     idle = [0]
 
@@ -134,14 +127,16 @@ def run_ohstem(loop, src, soft):
     if r.grip_state != 'close':
         errs.append('gripper %s' % r.grip_state)
     d = S.PLANT.distance()
-    if not soft and not 38 <= d <= 42:   # 30 cm, then forward until the object (60 cm from the start) is under 20 cm
-        errs.append('drove %.1f cm, wanted about 40' % d)
+    # 30 cm, then forward until the object (60 cm from the start) is under 20 cm; stop() slows the robot down first, so
+    # it may run on 14 cm further at speed 50 (the hard brake: 38 to 42)
+    if not 38 <= d <= 42 + 14:
+        errs.append('drove %.1f cm, wanted about 40, 14 cm further at most' % d)
     if idle[0] <= 10:
         errs.append('setup() did not finish')
     if errs:
-        print('FAIL sim_blocks --ohstem (soft_stop %d): ' % soft + '; '.join(errs))
+        print('FAIL sim_blocks --ohstem: ' + '; '.join(errs))
         return 1
-    print('PASS sim_blocks --ohstem (soft_stop %d): chương trình app sinh ra chạy hết, đi %.1f cm, càng đóng, robot đang quay (bánh trái 30, phải -30)' % (soft, d))
+    print('PASS sim_blocks --ohstem: chương trình app sinh ra chạy hết, đi %.1f cm, càng đóng, robot đang quay (bánh trái 30, phải -30)' % d)
     return 0
 
 
