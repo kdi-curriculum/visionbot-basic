@@ -819,34 +819,50 @@ class VisionBot:
 
     async def _soft_down(self, gen):
         # The end of move_time and stop(): the duty of both wheels goes down in a straight line to 0 over
-        # soft_ms x wheel speed ms, so a fast robot does not stop with one hard brake. Only while the wheels really
-        # are driven and fast (a stale speed or duty of an earlier command must not start the motors). Another
-        # command or stop_now() ends it at once; a failed write cuts the wheels; heading and encoders go on.
+        # soft_ms x wheel speed ms, so a fast robot does not stop with one hard brake. Only while both wheels turn the
+        # same way, really are driven and fast (a stale speed or duty of an earlier command must not start the
+        # motors). Another command or stop_now() ends it at once; a failed write cuts the wheels; heading and
+        # encoders go on.
         p = self.p
         L = self.left
         R = self.right
         v = min(abs(L.spd), abs(R.spd))
-        if (not p['soft_stop'] or v <= p['soft_dps'] or not (L.out or R.out)
+        if (not p['soft_stop'] or v <= p['soft_dps'] or L.spd * R.spd <= 0 or not (L.out or R.out)
                 or time.ticks_diff(_ms(), self._drive_ms) > 200):
-            return
+            return     # turning in place (wheels in opposite directions) is braked at once: it would turn on for a long way
         a = L.out
         b = R.out
         ms = v * p['soft_ms']
         if ms < 1:
             return
-        t0 = _ms()
+        try:
+            self._read_wheels()
+        except OSError:
+            pass
+        L.lpos = L.pos
+        R.lpos = R.pos
+        t0 = tp = _ms()
         while gen == self._gen:
-            k = 1 - time.ticks_diff(_ms(), t0) / ms
+            now = _ms()
+            k = 1 - time.ticks_diff(now, t0) / ms
             if k <= 0:
                 break
+            L.out = a * k          # a stop() or a new ramp during this one starts from the duty now
+            R.out = b * k
             try:
-                self._drive(a * k, b * k)
+                self._drive(L.out, R.out)
             except OSError:
                 self._wheels_off()
                 break
             try:
                 self._imu_update()
                 self._read_wheels()
+                dt = time.ticks_diff(_ms(), tp) / 1000
+                tp = _ms()
+                if dt > 0:
+                    for w in (L, R):   # measured speed, as _wheel_out keeps it
+                        w.spd += ((w.pos - w.lpos) / dt - w.spd) * min(1.0, dt / 0.03)
+                        w.lpos = w.pos
             except OSError:
                 pass
             await asyncio.sleep_ms(10)

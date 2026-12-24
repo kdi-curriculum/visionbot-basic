@@ -491,9 +491,329 @@ async def t_brake_write_fails():
     return 'đi 30 cm, lệnh phanh lỗi một lần: %s' % ', '.join(res)
 
 
+# ---------------------------------------------------------------- the soft end of move_time(), stop() and cm moves
+
+BRAKE_TAU = 0.08     # s, an assumption (not measured): how fast a braked wheel slows down; the model's default is 0.3
+
+
+async def record_x(rows):
+    # like record(), and the true distance travelled x (cm, forward positive) as a last column
+    while True:
+        P = S.PLANT
+        P.step()
+        rows.append((S.sim_us() / 1000, P.th[0], -P.th[1], P.heading, P.u[0], -P.u[1], P.x))
+        await asyncio.sleep(0.01)
+
+
+def max_decel(rows, t0=0.0, width=75):
+    # the largest drop of the mean wheel speed (deg/s^2) between two consecutive windows of `width` ms, from t0 on
+    # (the rows are about 15 ms apart: 75 ms is five of them; the windows follow the time stamps)
+    def window(i):
+        j = i
+        while j < len(rows) - 1 and rows[j][0] - rows[i][0] < width:
+            j += 1
+        dt = rows[j][0] - rows[i][0]
+        if dt < width:
+            return None
+        return j, (abs(rows[j][1] - rows[i][1]) + abs(rows[j][2] - rows[i][2])) / 2 * 1000 / dt
+    worst = 0.0
+    for i in range(len(rows)):
+        if rows[i][0] < t0:
+            continue
+        a = window(i)
+        b = a and window(a[0])
+        if b:
+            worst = max(worst, (a[1] - b[1]) * 1000 / (rows[a[0]][0] - rows[i][0]))
+    return worst
+
+
+async def ending(kind, speed, seconds=2.0, params=None, **plant):
+    # one command and its end on the model with BRAKE_TAU. kind: 'time' (move_time forward), 'back' (backward),
+    # 'spin' (move_time left), 'stop' (move forward, then stop() after `seconds`).
+    # Returns the largest slow down, the most a wheel turned back, the way run after the command ended (cm) and the
+    # heading change after it (deg).
+    plant.setdefault('tau_brake', BRAKE_TAU)
+    r = await robot(None, params, **plant)
+    rows = []
+    task = asyncio.create_task(record_x(rows))
+    t0 = S.sim_us() / 1000
+    if kind == 'stop':
+        await r.move('forward', speed)
+        await asyncio.sleep(seconds)
+    else:
+        await r.move_time({'time': 'forward', 'back': 'backward', 'spin': 'left'}[kind], seconds, speed)
+    t_cmd = seconds * 1000           # when the timer ran out or stop() was called, on the clock of the model
+    if kind == 'stop':
+        t_cmd = S.sim_us() / 1000 - t0
+        await r.stop()
+    await asyncio.sleep(1.0)
+    task.cancel()
+    rows = [(x[0] - t0,) + x[1:] for x in rows if x[0] >= t0]
+    sg = -1 if kind == 'back' else 1
+    at = min(rows, key=lambda x: abs(x[0] - t_cmd))
+    last = rows[-1]
+    res = {'decel': max_decel(rows, 600), 'back': rolled_back([(x[0], sg * x[1], x[2] * sg) for x in rows]),
+           'extra': sg * (last[6] - at[6]), 'turned': abs(last[3] - at[3]), 'u_end': (S.PLANT.u[0], S.PLANT.u[1]),
+           'result': r.last_result}
+    if kind == 'spin':
+        res['back'] = rolled_back([(x[0], -x[1], x[2]) for x in rows])    # left wheel backward, right forward
+    return res
+
+
+# Largest slow down (deg/s^2, over 75 ms windows) and the other limits of the soft end. The hard brake of main gives
+# 3000 to 12000 at speed 30 to 100; the soft end 1200 to 3100 (the brake after the ramp is the largest part). A cm
+# move gives up to 2050 on main and 1570 now over this matrix (nominal robot at 30 cm, speed 50: 1277 and 808).
+DECEL_TIME_MAX = 3500.0
+DECEL_CM_MAX = 1700.0
+BACK_MAX = 3.0                     # deg a wheel may turn back, as in smooth_and_stopped
+SOFT_PLANTS = [dict(delay=d, gain=g, battery=b) for d in (0.0, 0.03, 0.06) for g in (0.8, 1.2) for b in (6.8, 8.2)]
+SOFT_PLANTS += [dict(), dict(friction=(16.0, 22.0)), dict(friction=(3.0, 8.0)), dict(tau=0.15, delay=0.03),
+                dict(tau=0.4, delay=0.03), dict(tau_brake=0.3)]
+
+
+def run_on_extra(speed):
+    # how much further (cm) the robot may run after the timer or stop(): the ramp takes 1 ms per wheel deg/s, the
+    # wheels slow down in a straight line (speed x time / 2), the motor lags a little more
+    return 0.0075 * speed * speed + 1.5
+
+
+async def t_soft_stop_time():
+    # move_time and stop(): no hard brake from full speed, no rolling back, bounded run on, wheels off at the end
+    worst = {}
+    fails = []
+    for kind, plants, speeds in (('time', SOFT_PLANTS, (10, 30, 50, 80, 100)),
+                                 ('stop', SOFT_PLANTS[:12], (30, 50, 100)),
+                                 ('back', SOFT_PLANTS[:4], (30, 100))):
+        for plant in plants:
+            for speed in speeds:
+                m = await ending(kind, speed, **plant)
+                w = worst.setdefault(speed, [0.0, 0.0, 0.0, 0.0])
+                w[0] = max(w[0], m['decel'])
+                w[1] = max(w[1], m['extra'])
+                w[2] = max(w[2], m['back'])
+                w[3] = max(w[3], m['turned'])
+                bad = []
+                if m['decel'] > DECEL_TIME_MAX:
+                    bad.append('hãm %.0f độ/s2' % m['decel'])
+                if m['back'] > BACK_MAX:
+                    bad.append('lùi %.0f độ' % m['back'])
+                if m['extra'] > run_on_extra(speed):
+                    bad.append('trôi thêm %.1f cm' % m['extra'])
+                if m['u_end'] != (0, 0):
+                    bad.append('bánh còn điện %s' % (m['u_end'],))
+                if bad:
+                    fails.append('%s %s tốc độ %d: %s' % (kind, label(plant), speed, '; '.join(bad)))
+    assert not fails, '%d: %s' % (len(fails), ' | '.join(fails[:12]))
+    return 'hãm tối đa / trôi thêm tối đa cm / lùi / đổi hướng độ theo tốc độ: %s' % '; '.join(
+        '%d: %.0f / %.1f / %.1f / %.0f' % ((sp,) + tuple(w)) for sp, w in sorted(worst.items()))
+
+
+async def t_soft_stop_cm():
+    # the end of a cm move with v_end 75, end_decel 300, end_deg 25: gentler than main and as exact (Q18)
+    fails = []
+    worst = {}
+    n = 0
+    for plant in PLANTS:
+        for speed in (10, 30, 50, 80, 100):
+            for cm in (30, 100):
+                m = await straight(cm, speed, tau_brake=BRAKE_TAU, **plant)
+                n += 1
+                d = max_decel(m['rows'], 600)
+                worst[speed] = max(worst.get(speed, 0.0), d)
+                bad = smooth_and_stopped(m, speed, cm)
+                if d > DECEL_CM_MAX:
+                    bad.append('hãm %.0f độ/s2' % d)
+                if bad:
+                    fails.append('%s tốc độ %d %d cm: %s' % (label(plant), speed, cm, '; '.join(bad)))
+    assert not fails, '%d/%d: %s' % (len(fails), n, ' | '.join(fails[:12]))
+    return '%d lượt, hãm tối đa theo tốc độ: %s' % (n, ', '.join('%d: %.0f' % kv for kv in sorted(worst.items())))
+
+
+async def t_soft_stop_switch():
+    # soft_stop 0 is the old hard end; speed 10 (120 deg/s, under soft_dps) and turning in place keep the hard brake
+    res = []
+    for speed in (30, 50):
+        off = await ending('time', speed, params={'soft_stop': 0}, delay=0.03)
+        on = await ending('time', speed, delay=0.03)
+        assert off['decel'] > DECEL_TIME_MAX * 0.9 and off['extra'] < 4.5, (speed, off)
+        assert on['decel'] < 0.7 * off['decel'] and on['extra'] > off['extra'] + 3, (speed, on, off)
+        res.append('tốc độ %d: hãm %.0f -> %.0f, trôi thêm %.1f -> %.1f cm' % (
+            speed, off['decel'], on['decel'], off['extra'], on['extra']))
+    for kind, speed in (('time', 10), ('spin', 30), ('spin', 80)):
+        off = await ending(kind, speed, params={'soft_stop': 0}, delay=0.03)
+        on = await ending(kind, speed, delay=0.03)
+        assert abs(on['decel'] - off['decel']) <= 0.02 * off['decel'] and abs(on['turned'] - off['turned']) < 1.0, (
+            kind, speed, on, off)
+    return '; '.join(res) + '; tốc độ 10 và quay tại chỗ không đổi'
+
+
+async def soft_ramp_robot(speed=50, **plant):
+    # a robot whose move_time(1 s) is about to run its ramp; spy marks when the ramp starts and ends
+    plant.setdefault('delay', 0.0)
+    plant.setdefault('tau_brake', BRAKE_TAU)
+    r = await robot(None, None, **plant)
+    spy = {'in': asyncio.Event(), 'out': None, 'all': []}
+    orig = r._soft_down
+
+    async def soft_down(gen):
+        spy['in'].set()
+        t_in = S.sim_us() / 1000
+        try:
+            return await orig(gen)
+        finally:
+            spy['all'].append((t_in, S.sim_us() / 1000))
+            if spy['out'] is None:
+                spy['out'] = S.sim_us() / 1000      # the first ramp (move_time's) only
+
+    r._soft_down = soft_down
+    return r, spy
+
+
+async def t_soft_stop_cut():
+    # stop_now() and a new command end the ramp at once and leave the wheels off / to the new command
+    res = []
+    r, spy = await soft_ramp_robot()
+    rows = []
+    task = asyncio.create_task(record(rows))
+    cmd = asyncio.create_task(r.move_time('forward', 1, 50))
+    await spy['in'].wait()
+    await asyncio.sleep(0.2)
+    t_cut = S.sim_us() / 1000
+    r.stop_now()
+    assert S.PLANT.u == [0, 0], S.PLANT.u
+    await cmd
+    await asyncio.sleep(0.3)
+    task.cancel()
+    late = [x for x in rows if x[0] > t_cut + 5 and (x[4] or x[5])]
+    assert spy['out'] - t_cut <= 30 and not late, (spy['out'] - t_cut, late[:3])
+    res.append('stop_now: ramp thoát sau %.0f ms' % (spy['out'] - t_cut))
+
+    r, spy = await soft_ramp_robot()
+    cmd = asyncio.create_task(r.move_time('forward', 1, 50))
+    await spy['in'].wait()
+    await asyncio.sleep(0.2)
+    t_cut = S.sim_us() / 1000
+    assert await r.move_distance('forward', 20, 30)
+    assert spy['out'] - t_cut <= 60 and S.PLANT.u == [0, 0], (spy['out'] - t_cut, S.PLANT.u)
+    await cmd
+    res.append('lệnh mới: ramp thoát sau %.0f ms' % (spy['out'] - t_cut))
+
+    r, spy = await soft_ramp_robot()
+    cmd = asyncio.create_task(r.move_time('forward', 1, 50))
+    await spy['in'].wait()
+    await asyncio.sleep(0.2)
+    t_cut = S.sim_us() / 1000
+    rows = []
+    task = asyncio.create_task(record(rows))
+    await asyncio.sleep(0.1)
+    t_cut = S.sim_us() / 1000
+    await r.stop()                                  # stop() takes the duty down from where the ramp is, not from full
+    task.cancel()
+    before = max(max(abs(x[4]), abs(x[5])) for x in rows if x[0] <= t_cut)
+    after = max(max(abs(x[4]), abs(x[5])) for x in rows if x[0] > t_cut)
+    assert spy['out'] - t_cut <= 60 and S.PLANT.u == [0, 0] and after <= before + 0.5, (
+        spy['out'] - t_cut, S.PLANT.u, before, after)
+    await cmd
+    res.append('stop(): ramp cũ thoát sau %.0f ms, điện %.1f -> tối đa %.1f %%' % (spy['out'] - t_cut, before, after))
+    return '; '.join(res)
+
+
+async def t_soft_stop_i2c():
+    # a failed duty write in the ramp cuts the wheels; the command still ends
+    res = []
+    write = S.FakeDriver.set_motors_fine
+    for speed in (30, 50):
+        r, spy = await soft_ramp_robot(speed)
+        failed = []
+
+        def flaky(self, mask, duty):
+            if spy['in'].is_set() and not failed:
+                S.i2c_cost()
+                failed.append(S.sim_us() / 1000)
+                raise OSError(5)
+            return write(self, mask, duty)
+
+        rows = []
+        task = asyncio.create_task(record(rows))
+        S.FakeDriver.set_motors_fine = flaky
+        try:
+            ok = await r.move_time('forward', 1, speed)
+        finally:
+            S.FakeDriver.set_motors_fine = write
+        await asyncio.sleep(0.5)
+        task.cancel()
+        driven = [x[0] - failed[0] for x in rows if x[0] > failed[0] and (x[4] or x[5])]
+        assert ok and S.PLANT.u == [0, 0] and max(driven or [0]) <= 30, (ok, S.PLANT.u, driven[:5])
+        res.append('tốc độ %d: điện tắt sau %.0f ms' % (speed, max(driven or [0])))
+    return '; '.join(res)
+
+
+async def t_soft_stop_tracks():
+    # in the ramp the encoders and the gyro are still read: the library's wheel angle and heading follow the model
+    r, spy = await soft_ramp_robot()
+    cmd = asyncio.create_task(r.move_time('forward', 1, 50))
+    await spy['in'].wait()
+    worst = [0.0, 0.0]
+    while spy['out'] is None:
+        await asyncio.sleep(0.05)
+        worst[0] = max(worst[0], abs(r.left.pos - S.PLANT.th[0]), abs(r.right.pos + S.PLANT.th[1]))
+        worst[1] = max(worst[1], abs(r.angle() - S.PLANT.heading))
+    await cmd
+    assert worst[0] <= 40 and worst[1] <= 3.0, worst
+    # and the odometry after it is the model's way
+    await asyncio.sleep(0.8)
+    assert abs(r.distance() - S.PLANT.x) <= 1.0, (r.distance(), S.PLANT.x)
+    return 'bánh lệch tối đa %.0f độ, hướng %.1f độ, quãng lệch %.1f cm' % (worst[0], worst[1], abs(r.distance() - S.PLANT.x))
+
+
+async def t_soft_stop_idle():
+    # a stale speed and duty never start the motors: stop() on a robot that stands, right after a command ended,
+    # and after a hard end; set_wheels(0, 0) stays a hard brake
+    res = []
+    r = await robot(None, None, delay=0.0, tau_brake=BRAKE_TAU)
+    assert await r.move_distance('forward', 30, 50)
+    await asyncio.sleep(0.5)
+    rows = []
+    task = asyncio.create_task(record(rows))
+    t0 = S.sim_us() / 1000
+    await r.stop()
+    el = S.sim_us() / 1000 - t0
+    await asyncio.sleep(0.3)
+    task.cancel()
+    assert not any(x[4] or x[5] for x in rows) and el < 250, (el, [x for x in rows if x[4] or x[5]][:3])
+    res.append('stop() lúc đứng %.0f ms' % el)
+
+    r, spy = await soft_ramp_robot()
+    rows = []
+    task = asyncio.create_task(record(rows))
+    cmd = asyncio.create_task(r.move_time('forward', 1, 50))
+    await spy['in'].wait()
+    while spy['out'] is None:
+        await asyncio.sleep(0.005)
+    t_end = S.sim_us() / 1000
+    await r.stop()                                  # during the 150 ms brake of the command before
+    await asyncio.sleep(0.5)
+    task.cancel()
+    await cmd
+    late = [x for x in rows if x[0] > t_end + 30 and (x[4] or x[5])]
+    assert not late, late[:3]
+    res.append('stop() trong 150 ms phanh: bánh không chạy lại')
+
+    r = await robot(None, None, delay=0.0, tau_brake=BRAKE_TAU)
+    await r.set_wheels(40, 40)
+    await asyncio.sleep(1.5)
+    t0 = S.sim_us() / 1000
+    await r.set_wheels(0, 0)
+    el = S.sim_us() / 1000 - t0
+    assert el < 250 and S.PLANT.u == [0, 0], (el, S.PLANT.u)
+    res.append('set_wheels(0, 0): %.0f ms' % el)
+    return '; '.join(res)
+
+
 TESTS = [t_model_old_params, t_model_light_params, t_before_fails, t_robot_80cm, t_robots_straight,
          t_robots_cruise, t_robots_backward, t_robots_turns, t_encoder_turns_stop, t_low_speed, t_one_side_stops,
-         t_brake_write_fails]
+         t_brake_write_fails, t_soft_stop_time, t_soft_stop_cm, t_soft_stop_switch, t_soft_stop_cut, t_soft_stop_i2c,
+         t_soft_stop_tracks, t_soft_stop_idle]
 
 
 async def run_all(names):
