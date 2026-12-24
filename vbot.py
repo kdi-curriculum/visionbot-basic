@@ -105,6 +105,7 @@ class _Wheel:
         self.spd = 0.0            # measured speed (deg/s), low pass
         self.lpos = 0.0
         self.kick = 0.0           # extra start duty (%) while a lagging wheel stays still
+        self.roll = False
 
     def sync(self, now):
         self.ref = self.pos
@@ -118,6 +119,8 @@ class _Wheel:
         self.spd = 0.0
         self.lpos = self.pos
         self.kick = 0.0
+        self.roll = False         # the speed controller (not the pulses) drove the wheel last
+        self.out = 0              # the slew limit starts from 0, not from the last command's duty
 
 
 class VisionBot:
@@ -133,7 +136,13 @@ class VisionBot:
             'hold_band': 2.0,      # deg: below this error a still reference gives 0% (no humming)
             'lag_max': 40.0,       # deg: the reference waits when a wheel is this far behind
             'accel': 1200.0, 'decel': 1200.0,  # wheel deg/s^2
-            'v_min': 30.0,         # wheel deg/s on the final approach
+            'v_min': 30.0,         # wheel deg/s on the final approach (turns, turn_wheel)
+            # end of a straight move (and of an encoder turn): the reference slows to v_end end_deg before the target
+            # and the wheels are braked when the coast left (speed x coast_s) reaches it; never pushed back
+            'v_end': 100.0,        # wheel deg/s
+            'end_deg': 45.0,       # wheel deg
+            'end_decel': 600.0,    # wheel deg/s^2
+            'coast_s': 0.08,       # s: wheel degrees a braked wheel still turns, per deg/s of its speed
             # smoother wheels (22/12, tests/sim_smooth.py): smooth 0 = the old controller (_wheel_out_v1)
             'smooth': 1,
             'pulse_dps': 70.0,     # wheel deg/s: below this speed the wheel moves in regular pulses
@@ -142,18 +151,17 @@ class VisionBot:
             'pulse_min': 0.3,      # deg: a pulse that moves the wheel less than this did not move it
             'pulse_cut': 0.5,      # deg: the pulse ends early when the wheel gets this far ahead
             'pulse_stretch': 3.0,  # a wheel behind by k steps gets pulses k times longer, at most this
-            # above pulse_dps (22/12 fit to the robot trace 21/12, see _wheel_out)
-            'run_left': 27.5, 'run_right': 27.5,  # %: duty that keeps a turning wheel just moving
-            'curve_a': 264.0,      # deg/s per sqrt(% above run): 30% -> 417 deg/s, 33% -> 619, 40% -> 933
-            'curve_right': 0.92,   # right wheel curve_a factor (29/11: left wheel about 10% faster)
-            'kpw': 3.0,            # wheel deg/s per deg of lag
-            'kp_run': 0.6,         # % per deg of lag, added to the duty from the curve
-            'boost_ki': 0.25,      # % per deg x s: boost integrates the lag (limits -boost_min..boost_max)
-            'boost_min': 10.0,     # %: boost may go this far below 0 when the curve gives too much duty
-            'run_dps': 60.0,       # deg/s: below this the wheel gets the start duty (dead + pulse) faded in
-            'kick_rate': 30.0, 'kick_max': 20.0,  # %/s, %: extra duty while a lagging wheel does not turn
+            # above pulse_dps: linear motor model, speed = gain * (duty - run), fitted to the two robot traces of 24/12
+            # (80 cm at speed 30, pin 7.8 V; docs/step1-motion-core.md), see _wheel_out
+            'run_left': 9.0, 'run_right': 15.0,   # %: the model's duty for speed 0 (friction of a turning wheel)
+            'gain_left': 28.0, 'gain_right': 33.0,  # wheel deg/s per % above run
+            'kp_run': 0.35,        # % per deg of lag
+            'kd_run': 0.05,        # % per deg/s of speed error (damping: the motor answers only after about 0.3 s)
+            'boost_ki': 0.22,      # % per deg x s: boost integrates the lag (limits -boost_min..boost_max)
+            'boost_min': 20.0,     # %: boost may go this far below 0 when the model gives too much duty
+            'run_dps': 60.0,       # deg/s: below this speed the start terms (dead, kick) are added
+            'kick_rate': 30.0, 'kick_max': 20.0,  # %/s and %: extra while a lagging wheel stays still
             'duty_slew': 400.0,    # %/s: duty changes at most this fast while running
-            'push_back': 0.0,      # deg: a wheel this far ahead is pushed back with negative duty (0: never)
             'duty_fine': 1,        # 1: duty in 0.1% steps (driver register is duty x 10), 0: whole %
             # straight: heading hold, wheel deg per robot deg of error (P) and per robot deg x s (I), limit.
             # main_ble.py used P = 4 without I; here a wheel offset of 1.79 deg already turns the robot 1 deg,
@@ -667,7 +675,11 @@ class VisionBot:
         s = 1 if v > 0 else -1
         x = e * s                       # lag behind the reference (deg), negative when ahead
         av = abs(v)
-        if av < p['pulse_dps']:
+        # a wheel coming down from a higher speed that still rolls fast stays on the speed controller below: a pulse
+        # at full start duty would push it on
+        if w.roll and w.spd * s < 2 * p['pulse_dps']:
+            w.roll = False
+        if av < p['pulse_dps'] and not w.roll:
             # Low speed: regular short pulses (Q15, stick-slip 21/12). A period starts every pulse_ms; it gets a
             # pulse when the wheel is behind its reference. The pulse strength adapts: +pulse_up when the last
             # pulse did not move the wheel, -pulse_down when it moved the wheel more than two steps.
@@ -694,19 +706,20 @@ class VisionBot:
             else:
                 u = 0
         else:
-            # Speed reference (22/12, robot trace 21/12): the controller asks for a wheel speed
-            #   w_cmd = v + kpw * lag                (deg/s)
-            # and turns it into duty with the measured motor curve, speed = curve_a * sqrt(duty - run):
-            #   duty = run + (w_cmd / curve_a)^2
-            # run (27.5%) is the duty that keeps a turning wheel just moving; dead (26-28%) only starts it.
-            # Before: duty = kv * v + kp * e + dead + boost. On the robot 33% already gives about 630 deg/s, so that
-            # feed forward (46%) ran the wheel ahead, the "push back" branch then gave -36..-43%: both wheels swung
-            # in opposite phase every ~360 ms, the robot rocked 8.6 deg at speed 50.
+            # Speed reference above pulse_dps (24/12, fit to the robot traces of 24/12): a gear motor under this robot
+            # follows duty slowly (about 0.3 s) and about linearly, speed = gain * (duty - run). So
+            #   duty = run + v / gain                  (what the model needs for the wanted speed)
+            #        + kp_run * lag + boost            (boost integrates the lag: other robot, floor, battery)
+            #        + kd_run * (v - measured speed)   (damping: without it the loop swings)
+            # Before (22/12): duty = run + ((v + 3 * lag) / 264)^2 + 0.6 * lag + boost with run 27.5 and boost_ki
+            # 0.25. run was about 10% too high and the lag gains far too strong for a motor this slow: the wheels
+            # swung between 150 and 550 deg/s every 0.8 s at speed 30 (robot, 24/12).
             w.ph = 1.0
             w.fired = False
-            run = p['run_left'] if w is self.left else p['run_right']
-            a = p['curve_a'] * (1.0 if w is self.left else p['curve_right'])
-            wc = av + p['kpw'] * x
+            w.roll = True
+            left = w is self.left
+            run = p['run_left' if left else 'run_right']
+            gain = p['gain_left' if left else 'gain_right']
             # a wheel that is not turning yet needs more than run: dead + the learned pulse level, faded out as
             # the wheel speeds up to run_dps, plus kick, which grows while the wheel stays still and lags
             sp = w.spd * s
@@ -715,17 +728,9 @@ class VisionBot:
                 w.kick = min(p['kick_max'], w.kick + p['kick_rate'] * dt)
             else:
                 w.kick = max(0.0, w.kick - 4 * p['kick_rate'] * dt)
-            # kp_run (% per deg of lag) keeps a direct duty gain near run, where the curve alone is flat (speed 10:
-            # 120 deg/s needs only 0.2% above run). Ahead of the reference the duty falls smoothly below run, at
-            # most to 0: no negative duty while moving (push_back 0). boost (% per deg x s, boost_ki) integrates the
-            # lag; it may go negative (boost_min) when run and curve_a give too much duty for this robot.
-            # 22/12 sim (tests/sim_smooth.py, plant robot, speed 50): a gain of 2% per deg when ahead or boost_ki 2
-            # bring the rocking back (4.3 deg; boost_ki 2: 2.3 deg, 12.7 deg with 20 ms driver delay).
-            ud = run + (max(0.0, wc) / a) ** 2 + still * max(0.0, w.dead + w.pulse - run) + w.kick
-            ud += w.boost + p['kp_run'] * x
-            u = s * max(0.0, ud)
-            if p['push_back'] and x < -p['push_back']:
-                u = p['kp'] * e - s * w.dead  # far ahead of the reference: push back (0 = never while moving)
+            ud = run + av / gain + still * max(0.0, w.dead + w.pulse - run) + w.kick
+            ud += w.boost + p['kp_run'] * x + p['kd_run'] * (av - sp)
+            u = s * max(0.0, ud)            # never negative while moving: a fast wheel coasts, it is not pushed back
             # integrate the lag, but not further while the duty is at a limit (anti windup)
             if not ((u * s >= 100 and x > 0) or (u == 0 and x < 0)):
                 w.boost = _clamp(w.boost + p['boost_ki'] * x * dt, -p['boost_min'], p['boost_max'])
@@ -849,6 +854,17 @@ class VisionBot:
 
     # ------------------------------------------------------------------ straight / wheels loop
 
+    def _approach(self, v, vmax, rem, dt):
+        # reference speed toward an end point rem wheel deg ahead: ramp up, slow down to v_end end_deg before it
+        p = self.p
+        v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['end_decel'] * max(0.0, rem - p['end_deg'])))
+        return max(v, min(p['v_end'], vmax))
+
+    def _coast(self, v, sl, sr):
+        # wheel deg still travelled if braked now: coast_s x the speed (measured, capped by the reference speed v,
+        # as a single pulse at low speed reads much faster than the wheel really goes)
+        return self.p['coast_s'] * _clamp((sl + sr) / 2, 0.0, v)
+
     async def _run_wheels(self, gen, vl, vr, target=None, duration_ms=None, hold=False, start=None, mark=None):
         # vl, vr: wheel speeds (deg/s, signed). target: wheel deg to travel (straight only, same sign as speeds).
         # hold: keep the heading with the gyro (straight). Returns 'done', 'cut', 'blocked_left', ...
@@ -875,13 +891,12 @@ class VisionBot:
         r = 0.0                  # straight: common progress (deg, magnitude)
         cur = [0.0, 0.0]         # wheels: current ramped speeds
         h_int = 0.0              # straight: integral of the heading error (deg x s)
-        k = k_end = 0.0          # straight: heading correction (wheel deg); frozen while stopping
+        k = 0.0                  # straight: heading correction (wheel deg)
         t_us = time.ticks_us()
         t0 = now
-        reached = None
         errs = 0
         if target is not None:
-            exp_ms = abs(target) / max(vmax, 1) * 1000 + 2 * vmax / p['accel'] * 1000
+            exp_ms = abs(target) / max(vmax, 1) * 1000 + 2 * vmax / p['end_decel'] * 1000
             limit = int(2 * exp_ms + 3000)
         else:
             limit = None
@@ -918,26 +933,23 @@ class VisionBot:
             pl = L.pos - start_l
             pr = R.pos - start_r
             if straight:
-                k = k_end if reached is not None else 0.0
-                if hold and self._gyro_ok and reached is None:
+                k = 0.0
+                if hold and self._gyro_ok:
                     he = self._goal - self._heading
                     if v > 0:
                         h_int = _clamp(h_int + he * dt, -p['kh_i_max'], p['kh_i_max'])
                     k = _clamp(p['kh'] * he + p['kh_i'] * h_int, -p['kh_max'], p['kh_max'])
                 lag = max(s * (start_l + s * r + k) - s * L.pos if vl else 0.0,
                           s * (start_r + s * r - k) - s * R.pos if vr else 0.0)
-                if target is not None:
-                    rem = abs(target) - r
-                    slow = rem if mark is None else max(0.0, mark - _MARK_CREEP_DEG - r)
-                    if rem <= 0:
-                        r = abs(target)
-                        v = 0.0
-                        if reached is None:
-                            reached = now
-                            k_end = k
-                    else:
-                        v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * slow))
-                        v = max(v, min(p['v_min'], vmax))
+                if target is not None and mark is None:
+                    # straight move: brake when the wheels are about to coast onto the target
+                    if abs(target) - s * (pl + pr) / 2 <= self._coast(v, s * L.spd, s * R.spd):
+                        await self._finish(gen, 'done', brake)
+                        return 'done'
+                    v = self._approach(v, vmax, abs(target) - r, dt)
+                elif target is not None:
+                    v = min(vmax, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * max(0.0, mark - _MARK_CREEP_DEG - r)))
+                    v = max(v, min(p['v_min'], vmax))
                 else:
                     v = min(vmax, v + p['accel'] * dt)
                 if mark is not None:
@@ -955,18 +967,13 @@ class VisionBot:
                         return 'done'
                 if lag < p['lag_max']:
                     r += v * dt
-                    if target is not None and r > abs(target):
-                        r = abs(target)
+                    if target is not None:
+                        # past a straight target the reference runs on, so a wheel short of it is still driven
+                        r = min(r, abs(target) + (_MARK_PAST_DEG if mark is None else 0))
                 L.ref = start_l + s * r + k
                 R.ref = start_r + s * r - k
                 ul = self._wheel_out(L, s * v, dt) if vl or mark is None else None   # None: keep braked / free
                 ur = self._wheel_out(R, s * v, dt) if vr or mark is None else None
-                if reached is not None:
-                    if (abs(L.ref - L.pos) <= p['hold_band'] + 1 and abs(R.ref - R.pos) <= p['hold_band'] + 1) \
-                            or time.ticks_diff(now, reached) > 600:
-                        self._drive(0, 0)
-                        await self._finish(gen, 'done', brake)
-                        return 'done'
             else:
                 for i, w, vt in ((0, L, vl), (1, R, vr)):
                     c = cur[i]
@@ -1108,7 +1115,14 @@ class VisionBot:
                     rp += vw * dt
                 L.ref = sl + s * rp
                 R.ref = sr - s * rp
-                self._drive(self._wheel_out(L, s * vw, dt), self._wheel_out(R, -s * vw, dt))
+                ul = self._wheel_out(L, s * vw, dt)
+                ur = self._wheel_out(R, -s * vw, dt)
+                # the leader coasts when it is turn_sync ahead: its learned boost unwinds too slowly to do that
+                if gl - gr > p['turn_sync']:
+                    ul = L.out = 0
+                elif gr - gl > p['turn_sync']:
+                    ur = R.out = 0
+                self._drive(ul, ur)
             self._record(t0)
             for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
                 if self._stalled(w, now, sv):
@@ -1222,9 +1236,8 @@ class VisionBot:
         r = 0.0
         t_us = time.ticks_us()
         t0 = now
-        reached = None
         errs = 0
-        limit = int(2 * (target / max(vw, 1)) * 1000 + 3000)
+        limit = int(2 * (target / max(vw, 1)) * 1000 + 2 * vw / p['end_decel'] * 1000 + 3000)
         while True:
             await asyncio.sleep_ms(4)
             if gen != self._gen:
@@ -1249,25 +1262,19 @@ class VisionBot:
                 _say('dừng vì hết giờ khi quay')
                 await self._finish(gen, 'timeout')
                 return 'timeout'
-            rem = target - r
-            if rem <= 0:
-                v = 0.0
-                if reached is None:
-                    reached = now
-            else:
-                v = max(min(vw, v + p['accel'] * dt, math.sqrt(2 * p['decel'] * rem)), min(p['v_min'], vw))
+            turned = s * ((L.pos - sl) - (R.pos - sr)) / 2
+            # a turn in place scrubs the tyres, a braked wheel stops sooner than driving straight
+            if target - turned <= self._coast(v, s * L.spd, -s * R.spd) / 2:
+                await self._finish(gen, 'done')
+                return 'done'
+            v = self._approach(v, vw, target - r, dt)
             lag = max(s * r - s * (L.pos - sl), s * r + s * (R.pos - sr))
             if lag < p['lag_max']:
-                r = min(target, r + v * dt)
+                r = min(target + _MARK_PAST_DEG, r + v * dt)
             L.ref = sl + s * r
             R.ref = sr - s * r
             self._drive(self._wheel_out(L, s * v, dt), self._wheel_out(R, -s * v, dt))
             self._record(t0)
-            if reached is not None and ((abs(L.ref - L.pos) <= p['hold_band'] + 1 and abs(R.ref - R.pos) <= p['hold_band'] + 1)
-                                        or time.ticks_diff(now, reached) > 600):
-                self._drive(0, 0)
-                await self._finish(gen, 'done')
-                return 'done'
             for w, name, sv in ((L, 'trái', s), (R, 'phải', -s)):
                 if self._stalled(w, now, sv):
                     _say('dừng vì bánh %s bị chặn (%.1f giây không quay)' % (name, p['stall_ms'] / 1000))
@@ -1461,6 +1468,10 @@ class VisionBot:
                 off = k if i == 0 else -k
                 if abs(base[i] + off + cur[i] * dt - w.pos) < p['lag_max']:
                     base[i] += cur[i] * dt
+                # a side that stops (set_wheels with one side 0): a wheel still rolling past its reference is not
+                # pushed back (24/12: the slow motor rolls on), the reference goes with it until it stands
+                if not cur[i] and abs(w.spd) > p['run_dps'] / 2 and (base[i] + off - w.pos) * w.spd < 0:
+                    base[i] = w.pos - off
                 w.ref = base[i] + off
             self._drive(self._wheel_out(L, cur[0], dt), self._wheel_out(R, cur[1], dt))
             self._record(t0)
