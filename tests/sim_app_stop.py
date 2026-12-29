@@ -303,13 +303,13 @@ def t_next_program_uses_m3():
     return 'chạy lại chương trình không có khối khởi tạo càng: càng ở M3'
 
 
-def t_stop_gripper_half_way_forgets_state():
-    # closed, then Stop while opening, then "close" in the next program: a full close, not the 300 ms squeeze
+def t_stop_gripper_half_way_then_close():
+    # closed, then Stop while opening, then "close" in the next program: the whole 2 seconds
     head = "from vbot import *\nfrom yolo_uno import *\n\nasync def main():\n"
     tail = "\nrun_loop(main())\n"
     r = S.new_robot()
     run_to_end(head + "  await robot.gripper('open')\n  await robot.gripper('close')\n" + tail, r)
-    assert r.grip_state == 'close' and S.PLANT.grip_pos == 0.0
+    assert S.PLANT.grip_pos < 0.05, S.PLANT.grip_pos
     loop = S.VirtualLoop()
     asyncio.set_event_loop(loop)
     press_stop_after(loop, r, 'gripper', 1200, [])
@@ -320,9 +320,10 @@ def t_stop_gripper_half_way_forgets_state():
         del r.gripper
         cleanup(loop)
     pos = S.PLANT.grip_pos
-    assert 0.1 < pos < 0.9 and r.grip_state is None, (pos, r.grip_state)
+    assert 0.1 < pos < 0.9, pos
     run_to_end(head + "  await robot.gripper('close')\n" + tail, r)
-    assert S.PLANT.grip_pos == 0.0 and r.grip_state == 'close', (S.PLANT.grip_pos, r.last_result)
+    assert S.PLANT.grip_pos == 0.0 and r.last_result == 'done' and 2000 <= r.grip_ms <= 2030, (
+        S.PLANT.grip_pos, r.last_result, r.grip_ms)
     return 'Dừng khi mở dở (vị trí %.2f), chạy lại "đóng": đóng hẳn' % pos
 
 
@@ -416,7 +417,7 @@ def t_stop_all_still_works():
 
 TESTS = [t_guard_installed, t_reproduce_incident, t_stop_wheels, t_stop_wheels_yolo_import_first, t_stop_turn_wheel,
          t_stop_gripper,
-         t_stop_gripper_each_port, t_next_program_uses_m3, t_stop_gripper_half_way_forgets_state,
+         t_stop_gripper_each_port, t_next_program_uses_m3, t_stop_gripper_half_way_then_close,
          t_stop_firmware_lets_interrupt_through, t_second_ctrl_c_during_stop, t_stop_before_setup,
          t_program_end_stops_motors, t_stop_all_still_works]
 

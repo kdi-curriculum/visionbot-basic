@@ -59,10 +59,12 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
   - Kéo theo: bài 4 đổi phần kiến thức "mở, đóng theo thời gian". Cần đo ngưỡng rung trên nhiều robot. R&D có tài liệu công tắc hành trình cho càng (`rnd/notes/so-do-limit-switch-cang.html`, `mo-phong-limit-switch-cang.html`) nếu đo rung không ổn.
   - **Thắng, 24/12:** "thêm lệnh khởi tạo càng ở cổng Mx. Nếu không khởi tạo thì mặc định là M3. Chiều quay của càng hiện tại cũng bị ngược". Thêm khối "khởi tạo càng ở cổng [M1/M2/M3/M4]" đứng đầu mục Càng kẹp (chọn sẵn M3); không có khối thì càng ở M3 (trước đó thư viện cứng ở M4).
   - Chiều quay, theo quan sát của Thắng trên robot đang test ngày 24/12: khối "mở" ra đóng và ngược lại. Nay mở là duty âm, đóng là duty dương, cho mọi cổng. Số đo 13/10 trong `rnd` (+ là mở, trên M4) không còn đúng với robot này. Bản đã đảo CHƯA chạy trên robot; M1, M2 có quay cùng chiều với M3, M4 hay không cũng chưa đo.
+  - **Thắng, 29/12:** càng chạy theo giây, **thay cách tự dừng theo độ rung IMU** ở trên. Khối thành "[mở/đóng] càng trong (2) giây" (tiếng Việt `%1 %2 càng trong %3 giây`, ô `SECONDS`, giá trị mẫu 2), sinh `await robot.gripper('open', 2)`. Càng chạy đúng số giây rồi tắt, tối đa 5 giây; 0 hay số âm thì không chạy; giá trị không phải số thì không chạy, in nhắc. Khối đã lưu từ trước mở được và nhận 2 giây. Bỏ ngưỡng 0,009 g, nhánh chạy theo thời gian khi không có IMU và nhịp nhích 0,3 giây. Số 2 giây là **tạm, chưa chạy trên robot** (R&D đo 13/10 trên M4, 7,2 V: mở khoảng 2,2 giây, đóng khoảng 2,3 giây). Giữ nguyên khối chọn cổng, chiều quay, mức điện 60%.
 
 - **Q9 Càng khi robot đang chạy (21/12):** càng chỉ chạy khi robot đứng yên.
   - Cách hiểu (chưa hỏi lại): khối "mở càng" hay "đóng càng" tự dừng hai bánh, chờ robot đứng yên, rồi mới chạy càng và đo rung để tự dừng. Vì vậy không cần nhánh chạy theo thời gian khi bánh đang quay.
   - Giữ theo đề xuất, Thắng không phản đối: khối chờ càng xong mới chạy khối tiếp; giới hạn cứng 3,5 giây; nhớ trạng thái càng, gọi lại cùng lệnh thì chỉ siết một nhịp ngắn.
+  - **Thắng, 29/12:** càng chạy theo giây (Q8), **thay cách tự dừng** ở trên: không còn đo rung, giới hạn 3,5 giây thành tối đa 5 giây, không nhớ trạng thái càng, gọi lại cùng lệnh thì chạy đủ số giây. Vẫn dừng hai bánh và chờ robot đứng yên trước khi chạy càng; khối vẫn chờ càng xong; "dừng" và nút Dừng của app vẫn cắt càng ngay.
 
 - **Q10 Line 5 mắt (21/12):** làm như khối line của Rover (`rover_line_sensor_read_all`, `rover_line_sensor_read_single`), mở rộng từ 4 lên 5 mắt:
   - "[icon] cảm biến line phát hiện S1 [ảnh] S2 [ảnh] S3 [ảnh] S4 [ảnh] S5 [ảnh]": trả về đúng/sai. Mỗi mắt có danh sách thả xuống chọn ảnh thấy vạch hoặc không thấy (hai trạng thái như Rover, không có "bất kì").
@@ -93,6 +95,7 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
   - Mỗi khối có icon nhỏ đầu câu: robot, càng, mắt line, sóng, giọt màu.
   - Toolbox có giá trị mẫu sẵn: tốc độ 50, 30 cm, 90 độ.
   - Tiếng Việt, động từ trước, tooltip một dòng; có kèm `en.js`.
+  - **Thắng, 29/12:** khối càng thành "[mở/đóng] càng trong (2) giây" (Q8), **thay khối tự dừng không có ô số**; toolbox có giá trị mẫu 2 giây. Ba khối màu đổi icon giọt màu thành bảng pha màu (`images/palette.svg`).
 
 - **Q14 Chờ và dừng (21/12):**
   - Khối có điểm kết thúc (N cm, N độ, N giây, [mở/đóng] càng): chờ xong mới chạy khối sau, kết thúc thì phanh.
@@ -119,7 +122,7 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
      - lặp lại các phép đo trên lúc pin đầy và lúc pin yếu;
      - chặn bánh bằng tay;
      - giả cảm biến góc hỏng để thử chuyển sang encoder.
-  2. Càng tự dừng (đo ngưỡng rung trên ít nhất 2 robot), dò chân siêu âm, học màu, line 5 mắt.
+  2. Càng tự dừng (đo ngưỡng rung trên ít nhất 2 robot), dò chân siêu âm, học màu, line 5 mắt. (Từ 29/12 càng chạy theo giây, Q8: đo số giây thay cho ngưỡng rung.)
   3. Làm khối (`definition.js`, `toolbox.xml`, `vi.js`, `en.js`), cài vào app OhStem từ repo, chạy thử bằng chính các khối.
   - Bước 1 và 2 cần robot bật, đặt trong tầm Bluetooth của máy chủ (máy chủ có controller BT, không có robot cắm USB). Kiro viết code, Claude kiểm số đo.
 

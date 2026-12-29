@@ -125,7 +125,7 @@ Sau mỗi lần quay từ 30 độ, thư viện học hệ số bù trượt `tu
 
 **Lỗi I2C (sau review 21/12).** Một lần ghi I2C lỗi (dây lỏng) làm lệnh đang chạy kết thúc: tắt động cơ, in `VisionBot: dừng vì lỗi kết nối với mạch động cơ (...)`, lệnh trả `False`, `last_result` là `i2c`. Không ném lỗi vào chương trình HS.
 
-**Chạy lại chương trình không reset.** Task đọc góc nền báo "còn sống" mỗi vòng; `setup()` thấy nó ngừng quá 0,5 giây thì tạo task mới, và ghi lại cấu hình MPU6050 (kể cả bộ lọc 44 Hz mà lệnh càng bị cắt giữa chừng có thể để tắt).
+**Chạy lại chương trình không reset.** Task đọc góc nền báo "còn sống" mỗi vòng; `setup()` thấy nó ngừng quá 0,5 giây thì tạo task mới, và ghi lại cấu hình MPU6050.
 
 **Khởi tạo (Q5).** `setup()` tạo driver, đặt chiều bánh phải ngược bánh trái (theo bên, không theo cổng), hiệu chỉnh gyro 1 giây với LED vàng (`neopix.show(0, ...)` của `yolo_uno`), xong thì LED xanh 0,2 giây. Trong lúc hiệu chỉnh mà robot bị động (độ lệch chuẩn gyro từ 0,5 độ/giây hay dao động từ 4 độ/giây) thì in nhắc, LED đỏ, hiệu chỉnh lại (tối đa 4 lần). Khi robot đứng yên quá 0,5 giây giữa các lệnh, thư viện tự theo dõi độ lệch gyro và không cộng phần nhiễu nhỏ hơn 0,5 độ/giây vào góc. Chưa gọi `setup()` mà gọi lệnh di chuyển thì in `VisionBot: chưa có khối khởi tạo, tự khởi tạo (bánh trái E1, bánh phải E2)` rồi tự khởi tạo.
 

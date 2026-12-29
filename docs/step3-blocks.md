@@ -2,7 +2,7 @@
 
 Extension OhStem của thư viện `visionbot-basic`: một nhóm khối VISION BOT gồm 21 khối (24/12 thêm khối chọn cổng càng và hai khối kiểm tra phần cứng), sinh Python gọi `vbot.py` (bước 1 và 2). Thiết kế theo `docs/decisions.md`: Q4, Q5 (khởi tạo), Q6, Q7 (di chuyển, khối đọc số), Q8 đến Q12 (càng, line, siêu âm, màu), Q13 (toolbox), Q14 (chờ và dừng), Q15 (thang tốc độ).
 
-**Trạng thái (22/12/2026): đã cài vào app từ `main`, đã chạy một phần trên robot.** Tối 21/12 app OhStem cài extension ở `main` dc94ab1 (nhật kí không ghi cài bằng link hay zip), nạp 4 file Python qua BLE (khoảng 5 phút), chạy các chương trình dò line dùng khối khởi tạo, đi N cm, quay N độ, chạy mãi, bánh trái/phải, dừng, line so mẫu và đọc một mắt. Chưa chạy bằng khối: đi N giây, càng, siêu âm, màu, sự kiện nút BOOT. Ngoài ra đã kiểm bằng Blockly chạy trên Node (bản 9 và 12), `mpy-cross` 1.26 và mô phỏng CPython. Bảng chi tiết: `docs/completeness.md`. Khối chọn cổng càng và chiều càng đã đảo (24/12) CHƯA chạy trên robot.
+**Trạng thái (22/12/2026): đã cài vào app từ `main`, đã chạy một phần trên robot.** Tối 21/12 app OhStem cài extension ở `main` dc94ab1 (nhật kí không ghi cài bằng link hay zip), nạp 4 file Python qua BLE (khoảng 5 phút), chạy các chương trình dò line dùng khối khởi tạo, đi N cm, quay N độ, chạy mãi, bánh trái/phải, dừng, line so mẫu và đọc một mắt. Chưa chạy bằng khối: đi N giây, càng, siêu âm, màu, sự kiện nút BOOT. Ngoài ra đã kiểm bằng Blockly chạy trên Node (bản 9 và 12), `mpy-cross` 1.26 và mô phỏng CPython. Bảng chi tiết: `docs/completeness.md`. Khối chọn cổng càng và chiều càng đã đảo (24/12), khối càng chạy theo giây (29/12) CHƯA chạy trên robot.
 
 ## File
 
@@ -12,7 +12,7 @@ Extension OhStem của thư viện `visionbot-basic`: một nhóm khối VISION 
 | [`definition.js`](../definition.js) | 21 khối và bộ sinh Python; bảng icon nhúng sẵn |
 | [`toolbox.xml`](../toolbox.xml) | Nhóm VISION BOT, 6 nhãn mục, giá trị mẫu |
 | [`languages/vi.js`](../languages/vi.js), [`languages/en.js`](../languages/en.js) | Câu khối và tooltip |
-| [`images/`](../images) | Icon SVG: `robot`, `gripper`, `line`, `wave`, `drop`, `line_on`, `line_off` |
+| [`images/`](../images) | Icon SVG: `robot`, `gripper`, `line`, `wave`, `palette`, `line_on`, `line_off` |
 | [`poster.png`](../poster.png), [`brand/`](../brand) | Ảnh trong danh sách extension và logo (`logo.svg`, `logo-128.png`, nguồn `poster.svg`; kiểu blueprint, Antigravity Gemini Neon vẽ theo bản Onshape "visonbot Mẫu 1" càng mới; cách xuất lại PNG ở `brand/README.md`) |
 | [`tools/build_icons.py`](../tools/build_icons.py) | Chép `images/*.svg` vào bảng icon của `definition.js` |
 | [`tests/blocks_test.js`](../tests/blocks_test.js) | Kiểm khối bằng gói npm `blockly`, sinh Python từ chương trình mẫu dùng đủ 21 khối |
@@ -35,14 +35,14 @@ Nhóm **VISION BOT** màu `#0f7b6c`. Mọi khối có icon ở đầu câu và t
 | | [robot] góc quay của robot (độ) | | `robot.angle()` |
 | | [robot] đặt lại quãng đường và góc về 0 | | `robot.reset_distance_angle()` |
 | Càng kẹp | [càng] khởi tạo càng ở cổng [M1/M2/M3/M4] | M3 | `robot.setup_gripper(M3)` |
-| | [càng] [mở/đóng] càng | | `await robot.gripper('open')` |
+| | [càng] [mở/đóng] càng trong (2) giây | 2 | `await robot.gripper('open', 2)` |
 | Line 5 mắt | [mắt] cảm biến line phát hiện S1 [●/○] … S5 [●/○] | | `robot.line_match(0, 1, 1, 0, 0)` |
 | | [mắt] cảm biến line đọc giá trị [S1…S5] | | `robot.line_read(3)` |
 | Siêu âm | [sóng] đọc cảm biến khoảng cách (cm) | | `robot.sonar_cm()` |
 | | [sóng] cảm biến khoảng cách [< / >] (30) cm | 30 | `robot.sonar_cm() < 30` |
-| Màu | [giọt màu] cảm biến màu | | `robot.color()` |
-| | [giọt màu] đang thấy màu ( ) | | `robot.is_color(mau)` |
-| | [giọt màu] đang thấy màu [đỏ/xanh lá/xanh dương] | | `robot.is_color('red')` |
+| Màu | [bảng pha màu] cảm biến màu | | `robot.color()` |
+| | [bảng pha màu] đang thấy màu ( ) | | `robot.is_color(mau)` |
+| | [bảng pha màu] đang thấy màu [đỏ/xanh lá/xanh dương] | | `robot.is_color('red')` |
 | Kiểm tra (debug) | [robot] quay bánh [trái/phải/cả hai] [tới/lùi] (10) vòng tốc độ (30) | 10, 30 | `await robot.turn_wheel('left', 'forward', 10, 30)` |
 | | [robot] điện áp pin (V) | | `robot.battery()` |
 
@@ -56,7 +56,7 @@ Khối có điểm kết thúc và khối chạy mãi sinh `await`, nên chạy 
 | Icon | SVG riêng trong `images/`, nhúng vào `definition.js` dạng data URI | Rover lấy icon từ S3 của OhStem; extension này chưa có chỗ lưu ảnh, link GitHub thì chỉ đúng sau khi merge vào `main`. Data URI hiện được ở mọi nhánh |
 | Hướng trong danh sách thả xuống | Chữ (tới, lùi, quay trái, quay phải), không dùng ảnh mũi tên | Q6 ghi các hướng bằng chữ; Q13 chỉ yêu cầu icon ở đầu câu |
 | Giá trị mẫu chưa ghi trong Q13 | 2 giây; bánh trái 50, bánh phải 50; siêu âm 30 cm | Q6 ghi "[2] giây"; Rover dùng 50/50; 30 cm theo giá trị mẫu cm của Q13 |
-| Ô trống | Tốc độ trống thì 50 (khối quay bánh: 30), cm, độ, giây, vòng trống thì 0 (lệnh trả về ngay), ô màu trống thì `None` (sai) | Không sinh mã lỗi cú pháp |
+| Ô trống | Tốc độ trống thì 50 (khối quay bánh: 30), cm, độ, giây của khối đi, vòng trống thì 0 (lệnh trả về ngay), giây của càng trống thì 2, ô màu trống thì `None` (sai) | Không sinh mã lỗi cú pháp; khối càng lưu trước 29/12 không có ô giây nên nhận 2 (ô hiện trống trên khối) |
 | API Blockly | Viết theo API cũ (`Blockly.Python[type]`, `ORDER_*`) như Rover và Thuận, đăng kí thêm vào `forBlock` nếu có | App OhStem dùng API cũ; Blockly 10 trở lên chỉ đọc `forBlock`. Kiểm cả Blockly 9.3 và 12.5: Python sinh ra giống hệt |
 | Vòng "lặp lại khi / cho đến khi" | Ghi đè bộ sinh của `controls_whileUntil`: thêm `await asyncio.sleep_ms(25)` cuối thân vòng | Xem mục dưới |
 
@@ -116,12 +116,12 @@ App tìm extension theo link repo; link dẫn tới nhánh `main`, còn khối �
 1. Cài extension, kiểm nhóm khối: 21 khối, 6 nhãn mục, icon hiện ở đầu mỗi khối (nếu icon vỡ: ghi lại, cách sửa là đưa icon lên link ảnh cố định), tooltip khi rê chuột, giá trị mẫu 50, 30, 90, 2.
 2. Chương trình 1, di chuyển: khởi tạo; đi tới 30 cm; quay phải 90 độ; in góc quay; đi lùi 30 cm. Đo bằng thước như bước 1.
 3. Chương trình 2, dừng: "di chuyển tới tốc độ 50", rồi "lặp lại cho đến khi cảm biến khoảng cách < 20 cm" (thân rỗng), rồi "dừng". Robot phải dừng trước vật khoảng 20 cm. Thêm sự kiện "khi nhấn nút BOOT: dừng" và bấm BOOT khi robot đang đi 100 cm: robot phải dừng ngay.
-4. Chương trình 3, càng: cắm càng ở M3, không dùng khối khởi tạo càng; mở càng (phải mở ra), đóng càng (phải khép lại), đóng càng lần nữa; chuyển dây sang cổng khác, thêm khối "khởi tạo càng ở cổng" đúng cổng đó rồi mở, đóng; bỏ khối đó, chạy lại: càng phải về M3; mở càng khi robot đang "di chuyển tới tốc độ 30" (robot phải dừng rồi mới mở).
+4. Chương trình 3, càng: cắm càng ở M3, không dùng khối khởi tạo càng; mở càng 2 giây (phải mở ra, hết hành trình), đóng càng 2 giây (phải khép lại), đóng càng lần nữa (vẫn chạy đủ 2 giây rồi tắt); thử 1 và 5 giây; mở một chương trình đã lưu từ trước 29/12 (khối càng phải còn đó, chạy 2 giây); chuyển dây sang cổng khác, thêm khối "khởi tạo càng ở cổng" đúng cổng đó rồi mở, đóng; bỏ khối đó, chạy lại: càng phải về M3; mở càng khi robot đang "di chuyển tới tốc độ 30" (robot phải dừng rồi mới mở).
 5. Chương trình 4, line và màu: lặp lại mãi, in "cảm biến line đọc giá trị S3", "cảm biến line phát hiện ○●●○○"; học màu ("đặt biến màu đỏ thành cảm biến màu" khi đặt trên giấy đỏ) rồi in "đang thấy màu (biến)" và "đang thấy màu đỏ" khi đưa qua các màu.
 6. Xem dòng in `VisionBot: ...` trong cửa sổ terminal của app (nhắc khởi tạo, thiếu cảm biến, dừng vì bị chặn).
 7. Nút Dừng của app (sửa sau sự cố 22/12, `docs/step2-sensors.md` mục "Nút dừng của app"). Khi bấm Dừng, app gửi Ctrl-C, `run_loop()` của firmware in `App stopped`, robot in lời chào MicroPython, rồi app mới chạy `exec('try: stop_all()\nexcept: pass')`. Lúc đó `stop_all()` chạy được là bản rỗng của `boot.py`, nên **không dựa vào `stop_all()`**: `vbot` tắt motor ngay lúc Ctrl-C, ở cuối `run_loop()` đã bọc. Kiểm, robot kê bánh lên trước rồi mới đặt xuống sàn trống, có người chặn phía trước:
    - Bánh: chương trình `await robot.setup(E1, E2)`, `await robot.set_wheels(20, 20)`, rồi lặp chờ. Chạy 2 s rồi bấm Dừng. Bánh phải đứng trong khoảng 0,5 s sau khi bấm (BLE tới robot khoảng 0,1 đến 0,3 s, phanh 150 ms), robot đi thêm dưới 3 cm. Terminal có `App stopped`. Lặp 3 lần, thêm 1 lần ở `set_wheels(60, 60)`.
-   - Càng: chương trình `await robot.gripper('open')` khi càng đang đóng, bấm Dừng sau khoảng 1 s: động cơ càng phải tắt ngay, càng dừng giữa chừng.
+   - Càng: chương trình `await robot.gripper('open', 5)` khi càng đang đóng, bấm Dừng sau khoảng 1 s: động cơ càng phải tắt ngay, càng dừng giữa chừng.
    - Bấm Dừng lúc robot đang khởi tạo (chưa chạy bánh): không lỗi, bánh không chạy.
 
 Ghi lại chỗ nào lệch (khối, chữ, icon, hành vi) để sửa trước khi merge.

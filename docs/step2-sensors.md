@@ -6,6 +6,8 @@ Càng kẹp (cổng M1 đến M4, mặc định M3), cảm biến line 5 mắt, 
 
 **24/12/2026: chọn cổng càng và đảo chiều càng (Q8). CHƯA chạy trên robot**, mới kiểm trên mô phỏng.
 
+**29/12/2026: càng chạy theo giây (Q8), thay cách tự dừng theo độ rung IMU. CHƯA chạy trên robot.** Số mặc định 2 giây là tạm (R&D đo 13/10 trên M4, 7,2 V: mở khoảng 2,2 giây, đóng khoảng 2,3 giây).
+
 ## File
 
 | File | Nội dung |
@@ -13,8 +15,8 @@ Càng kẹp (cổng M1 đến M4, mặc định M3), cảm biến line 5 mắt, 
 | [`vbot.py`](../vbot.py) | Thêm `robot.gripper()`, các hàm đọc cảm biến, `robot.stop_now()`, hàm `stop_all()` và lớp bọc `run_loop()` cho nút dừng của app (mục "Nút dừng của app") |
 | [`vbot_sensors.py`](../vbot_sensors.py) | Mới: lớp `Line5`, `Sonar`, `ColorSensor`, đọc ghi `vbot_config.json` |
 | [`tests/fake_machine.py`](../tests/fake_machine.py) | Mới: giả module `machine`, `setting` (I2C line và màu, chân siêu âm, `time_pulse_us`) |
-| [`tests/sim_sensors.py`](../tests/sim_sensors.py) | Mới: mô phỏng bước 2 (30 bài) |
-| [`tests/sim_motion.py`](../tests/sim_motion.py) | Thêm mô hình càng (trục vít có độ rơ, mức rung đo 13/10) và gia tốc kế; các bài bước 1 vẫn đạt |
+| [`tests/sim_sensors.py`](../tests/sim_sensors.py) | Mới: mô phỏng bước 2 (32 bài) |
+| [`tests/sim_motion.py`](../tests/sim_motion.py) | Thêm mô hình càng (trục vít có độ rơ); các bài bước 1 vẫn đạt |
 | [`tools/robot_bench.py`](../tools/robot_bench.py), [`tools/run_tests.py`](../tools/run_tests.py), [`tools/vbot_link.py`](../tools/vbot_link.py) | Thêm lệnh và phần đo bước 2 (`--step 2`); bản gộp nạp RAM có thêm `vbot_sensors.py` |
 
 ## API
@@ -23,7 +25,7 @@ Càng kẹp (cổng M1 đến M4, mặc định M3), cảm biến line 5 mắt, 
 from vbot import *
 
 robot.setup_gripper(M3)                # cổng động cơ càng: M1..M4 (hay 'M1'..'M4'); không gọi thì M3
-await robot.gripper('open')            # 'open' | 'close'; chờ càng xong; True khi xong, False khi bị cắt
+await robot.gripper('open', 2)         # 'open' | 'close', số giây (bỏ trống: 2, tối đa 5); True khi xong, False khi bị cắt
 robot.line_match(0, 1, 1, 0, 0)        # S1..S5, 1 = thấy vạch: True khi 5 mắt đúng mẫu này
 robot.line_read(3)                     # một mắt (1..5): 1 thấy vạch, 0 nền
 robot.sonar_cm()                       # cm phía trước; 999 khi đo hỏng hay không có cảm biến
@@ -36,7 +38,7 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 | Lệnh | Khối dự kiến | Chờ xong | Trả về |
 |---|---|---|---|
 | `setup_gripper(port)` | khởi tạo càng ở cổng [M1/M2/M3/M4] (Q8, 24/12) | | |
-| `gripper(action)` | [mở/đóng] càng (Q8) | có | `True` / `False` |
+| `gripper(action, seconds=2)` | [mở/đóng] càng trong N giây (Q8, 29/12) | có | `True` / `False` |
 | `line_match(s1..s5)` | cảm biến line phát hiện S1 … S5 (Q10) | | đúng/sai |
 | `line_read(i)` | cảm biến line đọc giá trị [S1…S5] | | 0 hoặc 1 |
 | `sonar_cm()` | đọc cảm biến khoảng cách (cm) (Q11) | | số |
@@ -44,7 +46,7 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 | `color()` | cảm biến màu (Q12) | | `(R, G, B)` |
 | `is_color(x)` | đang thấy màu [giá trị] / đang thấy màu [đỏ/xanh lá/xanh dương] | | đúng/sai |
 
-`robot.last_result` sau lệnh càng: `gripped` (tự dừng vì bị ghì), `nudge` (đã ở đúng trạng thái, siết một nhịp), `timeout` (hết 3,5 giây), `timed` (không có IMU, chạy theo thời gian), `cut`.
+`robot.last_result` sau lệnh càng: `done` (chạy đủ số giây) hoặc `cut`. `robot.grip_ms` là thời gian động cơ càng đã chạy ở lệnh gần nhất.
 
 ## Cách chạy bên trong
 
@@ -53,20 +55,21 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 Cổng càng (`robot.grip_port`, mặc định M3):
 
 - `setup_gripper()` không cần khối khởi tạo, không làm càng chạy, đứng trước hay sau `setup()` đều được (`setup()` không đổi cổng). Cổng sai thì `ValueError` `VisionBot: cổng càng phải là M1, M2, M3 hoặc M4`.
-- Đổi sang cổng khác: lệnh càng đang chạy bị cắt (trả `False`), cổng cũ tắt, trạng thái mở/đóng thành "chưa biết". Gọi lại đúng cổng đang chọn thì không làm gì. Lệnh di chuyển đang chạy không bị cắt.
+- Đổi sang cổng khác: lệnh càng đang chạy bị cắt (trả `False`), cổng cũ tắt. Gọi lại đúng cổng đang chọn thì không làm gì. Lệnh di chuyển đang chạy không bị cắt.
 - Chạy lại chương trình mà robot không reset: cổng về M3 lúc `run_loop()` kết thúc (bấm Dừng, lỗi, hay chạy hết), sau khi đã tắt motor. Chương trình viết tay không dùng `run_loop()` thì cổng giữ tới lần gọi `setup_gripper()` sau hay tới khi reset.
 
 Lệnh mở, đóng:
 
-1. Tạo driver và IMU nếu chưa có, không cần khối khởi tạo; không tự hiệu chỉnh cảm biến góc (càng không cần). Mạch động cơ không trả lời thì thử lại khoảng 1 giây rồi dừng chương trình với `không thấy mạch động cơ` (24/12, `docs/step1-motion-core.md`).
+0. Số giây: quá 5 thì lấy 5; 0 hay số âm thì lệnh trả `True` ngay, không động vào phần cứng (lệnh đang chạy không bị cắt); giá trị không phải số thì như 0 và in `VisionBot: số giây của càng phải là số, càng không chạy`.
+1. Tạo driver nếu chưa có, không cần khối khởi tạo, không cần cảm biến góc. Mạch động cơ không trả lời thì thử lại khoảng 1 giây rồi dừng chương trình với `không thấy mạch động cơ` (24/12, `docs/step1-motion-core.md`).
 2. Robot đang chạy (lệnh chạy mãi, `set_wheels`) thì lệnh càng thay lệnh đó: phanh hai bánh 150 ms, nhả, chờ encoder hai bánh đổi dưới 2 độ trong 100 ms (tối đa 1 giây).
-3. Chạy động cơ càng ở 60%: **- mở, + đóng** (Thắng quan sát trên robot ngày 24/12; số đo 13/10 trong `rnd/README.md`, trên M4, là + mở và không còn đúng với robot đang test). Tắt bộ lọc 44 Hz của MPU6050 trong lúc đo vì ngưỡng 0,009 g đo ở chế độ không lọc (`main_ble.py` `kep()`), xong thì bật lại.
-4. Bỏ qua 600 ms đầu, rồi đọc gia tốc kế liên tục (nhường task khác sau mỗi lần đọc), mỗi cửa sổ 100 ms tính độ lệch chuẩn của độ lớn gia tốc. Hai cửa sổ liên tiếp dưới 0,009 g thì tắt càng. Tối đa 3,5 giây thì tắt và in `VisionBot: càng chạy hết 3.5 giây mà chưa thấy bị ghì`.
-5. Nhớ trạng thái (`robot.grip_state`). Gọi lại đúng trạng thái đang có thì chỉ chạy 300 ms theo chiều đó. Lệnh bị cắt thì trạng thái thành "chưa biết", lần sau chạy đủ.
-6. `robot.stop()` hay lệnh di chuyển mới cắt lệnh càng: động cơ càng tắt ngay ở vòng đọc kế tiếp, lệnh trả `False`. Nút dừng của app tắt càng ngay lúc Ctrl-C (mục "Nút dừng của app").
+3. Chạy động cơ càng ở 60%: **- mở, + đóng** (Thắng quan sát trên robot ngày 24/12; số đo 13/10 trong `rnd/README.md`, trên M4, là + mở và không còn đúng với robot đang test).
+4. Chạy đúng số giây rồi tắt. Không đo gì: tới đầu hành trình hay kẹp vật rồi thì động cơ vẫn đẩy (bị ghì) tới hết giờ.
+5. Không nhớ trạng thái mở/đóng: gọi lại cùng lệnh thì chạy đủ số giây.
+6. `robot.stop()` hay lệnh di chuyển mới cắt lệnh càng: động cơ càng tắt trong khoảng 5 ms, lệnh trả `False`. Nút dừng của app tắt càng ngay lúc Ctrl-C (mục "Nút dừng của app").
 7. Càng ở M3, M4: tắt bằng hai chân ESP32 trước (không qua I2C), rồi mới ghi thanh ghi driver, nên I2C hỏng vẫn tắt được. Càng ở M1, M2: chỉ tắt được qua I2C, ghi lỗi thì thử lại (tối đa 3 lần); vẫn lỗi thì in `VisionBot: không tắt được động cơ càng vì mất kết nối với mạch động cơ: tắt nguồn robot`. Hai lệnh càng chồng nhau (gọi từ hai task) thì lệnh sau giữ động cơ; lệnh trước kết thúc không tắt lệnh sau (sau review 21/12).
 
-Trong lúc càng chạy, thư viện không cộng góc từ gyro (robot đứng yên; rung của càng làm góc trôi), nên `robot.angle()` giữ nguyên.
+Trong lúc càng chạy, thư viện không cộng góc từ gyro (robot đứng yên), nên `robot.angle()` giữ nguyên.
 
 ### Line 5 mắt (Q10)
 
@@ -143,7 +146,7 @@ MicroPython v1.22.2 ...
 | `t_stop_gripper` | Ctrl-C khi càng đang mở: M3 tắt, càng đứng yên |
 | `t_stop_gripper_each_port` | Như trên với càng ở M1, M2, M3, M4: tắt đúng cổng, cổng về M3 |
 | `t_next_program_uses_m3` | Chương trình có khối khởi tạo càng (M1, trước hay sau khởi tạo robot), rồi chạy chương trình không có khối trên cùng đối tượng `robot`: càng ở M3 |
-| `t_stop_gripper_half_way_forgets_state` | Càng đang đóng, Dừng khi mở dở, chạy lại "đóng": đóng hẳn, không chỉ siết một nhịp |
+| `t_stop_gripper_half_way_then_close` | Càng đang đóng, Dừng khi mở dở, chạy lại "đóng": chạy đủ 2 giây |
 | `t_stop_firmware_lets_interrupt_through` | `run_loop` gốc không bắt Ctrl-C: vẫn tắt, `KeyboardInterrupt` vẫn ra ngoài |
 | `t_second_ctrl_c_during_stop` | Ctrl-C thứ hai lọt vào lúc dừng: dừng lại lần nữa |
 | `t_stop_before_setup`, `t_program_end_stops_motors`, `t_stop_all_still_works`, `t_guard_installed` | Dừng lúc đang khởi tạo; chương trình lỗi giữa chừng; `stop_all()` của `vbot`; bọc đúng một lần |
@@ -154,11 +157,10 @@ MicroPython v1.22.2 ...
 
 | Câu | Chốt | Lí do |
 |---|---|---|
-| Tách module | Càng nằm trong `vbot.py` (dùng chung số thế hệ lệnh để `stop()` cắt được, dùng driver và IMU sẵn có); line, siêu âm, màu ở `vbot_sensors.py`, gọi qua `robot.*` | Khối sinh mã chỉ cần `from vbot import *` và một đối tượng `robot`; tên không đụng biến của HS |
+| Tách module | Càng nằm trong `vbot.py` (dùng chung số thế hệ lệnh để `stop()` cắt được, dùng driver sẵn có); line, siêu âm, màu ở `vbot_sensors.py`, gọi qua `robot.*` | Khối sinh mã chỉ cần `from vbot import *` và một đối tượng `robot`; tên không đụng biến của HS |
 | Tên hàm | `gripper`, `line_match`, `line_read`, `sonar_cm`, `color`, `is_color`; tham số chuỗi `'open'`, `'close'`, `'red'`, `'green'`, `'blue'` | Cùng cách đặt tên bước 1 |
-| Bỏ qua 600 ms đầu khi đo rung càng | Có (`grip_skip_ms`) | `cang_tu_dung.py` không bỏ, nhưng bản sau của R&D (`main_ble.py` `kep()`, 14/10) bỏ 600 ms vì độ rơ trục vít khi đổi chiều. Tổng vẫn tối đa 3,5 giây |
-| Càng khi không có IMU | Chạy theo thời gian: mở 2,1 giây, đóng 2,4 giây, in nhắc một lần | Số đo chu kỳ định thời trong `rnd/README.md` (mở 2,2, đóng 2,3, khuyên giảm mở còn 2,1) |
-| Siết một nhịp | 300 ms ở 60%, không đo rung | Đủ để nhích trục vít khi đã kẹp; ngắn hơn 600 ms nên đo rung không có nghĩa |
+| Số giây không phải số | Không chạy càng, in nhắc, không báo lỗi (29/12) | Như ô tốc độ: giá trị lạ tính là 0, chương trình của HS không dừng |
+| 0 giây hay số âm | Trả về ngay, không dừng bánh, không cắt lệnh càng đang chạy (29/12) | Như khối "đi N giây" với 0 giây |
 | Trị "đọc giá trị S1…S5" | 0 hoặc 1 (thấy vạch), không phải số analog | Như khối `rover_line_sensor_read_single`; Q10 bỏ khối analog |
 | Ngưỡng line | 3.000, một ngưỡng cho cả 5 mắt | Số 14/10 (`main_ble.py` `NGUONG = 3000`); bench bước 2 đo lại trên sa bàn |
 | Lưu cặp chân siêu âm | `vbot_config.json` ở gốc flash, khoá `sonar` | Rover lưu tỉ lệ tốc độ vào `config.json` theo cách này; tên riêng để không đè file của Rover. Các tham số khác (bước 1) để sau |
@@ -172,26 +174,18 @@ MicroPython v1.22.2 ...
 
 - **Q11, quét chân chỉ một lần (sau review 21/12):** quét các chân trống chỉ chạy ở lần đầu không thấy cảm biến; sau đó ghi `[]` và chỉ thử D7/D8, D8/D7. Lí do ở mục Siêu âm. Cắm siêu âm vào chân khác sau lần đó thì chạy bench `sonar probe` để quét lại.
 - **Q11, chân bỏ qua khi dò:** thêm D2, A3, A6, A7 (chân của M3, M4) vào danh sách bỏ qua. Lí do ở mục Siêu âm. Nếu siêu âm cắm vào các chân đó thì sẽ không tìm thấy.
-- **Q8, đo rung:** thêm 600 ms bỏ qua ở đầu (xem bảng tự chốt). Ngưỡng, số cửa sổ và giới hạn 3,5 giây giữ như Q8.
-- **Q8, không có IMU:** thêm nhánh chạy theo thời gian; Q8 không nói tới trường hợp này.
+- **Q8, 29/12:** càng chạy theo giây, bỏ đo rung (và hai nhánh tự thêm trước đó: chạy theo thời gian khi không có IMU, bỏ qua 600 ms đầu). Ghi ở Q8, Q9, Q13 trong `docs/decisions.md`.
 - **Q8, cổng và chiều càng (24/12):** thêm khối chọn cổng (mặc định M3), mở là duty âm. Ghi ở Q8 trong `docs/decisions.md`.
-- Không đổi tên hay ô nhập của các khối đã có; 24/12 thêm một khối (chọn cổng càng) và hai khối kiểm tra phần cứng, tổng 21.
+- 24/12 thêm một khối (chọn cổng càng) và hai khối kiểm tra phần cứng, tổng 21; 29/12 khối càng thêm ô số giây, không đổi tên khối.
 
 ## Kiểm khi chưa có robot (21/12/2026)
 
 **`mpy-cross` 1.26.1:** `vbot.py` (49,5 KB), `vbot_sensors.py` (17,6 KB), `vbot_mdv2.py`, `vbot_imu.py`, `tools/robot_bench.py` và bản gộp 71,7 KB (bước 1 là 48,5 KB) đều dịch được.
 
-**Mô phỏng bước 2** (`nice -n 10 python3 tests/sim_sensors.py`): mô hình càng trục vít (độ rơ 0,45 giây khi đổi chiều, hành trình 1,6 giây ở 60%, rung 0,02 đến 0,03 g khi chạy, 0,006 g khi ghì, như số đo 13/10); line, màu, siêu âm giả trên `machine` giả. **22/22 bài đạt** (thêm sau review 21/12: `t_grip_overlap` hai lệnh càng chồng nhau, lệnh sau giữ động cơ càng và đóng hẳn; `t_grip_off_without_i2c` mất I2C khi càng chạy vẫn tắt được càng ở M3):
+**Mô phỏng bước 2** (`nice -n 10 python3 tests/sim_sensors.py`): mô hình càng trục vít (độ rơ 0,45 giây khi đổi chiều, hành trình 1,6 giây ở 60%); line, màu, siêu âm giả trên `machine` giả. Bảng dưới là các bài line, siêu âm, màu của lượt 21/12; các bài càng ở bảng 29/12.
 
 | Bài | Kiểm | Kết quả trên mô hình |
 |---|---|---|
-| `t_grip_open_close` | mở rồi đóng, tự dừng, bộ lọc bật lại | mở 2.302 ms, đóng 2.302 ms, rung khi chạy 0,017 đến 0,027 g |
-| `t_grip_holds_object` | kẹp vật giữa chừng; gọi "đóng" lần nữa | dừng ở vật sau 1.702 ms; siết 301 ms |
-| `t_grip_stops_wheels_first` | gọi càng khi đang `move()` | bánh đứng yên (0 độ/giây) trước khi càng chạy; task chạy mãi không chạy lại |
-| `t_grip_timeout` | càng không bao giờ bị ghì | tắt ở 3.501 ms, in lí do |
-| `t_grip_cut_by_stop` | `stop()` khi đang chạy (đã và chưa khởi tạo), `stop_all()` | càng tắt ngay, lệnh trả `False`, trạng thái thành chưa biết |
-| `t_grip_no_imu` | không có MPU6050 | mở 2.100 ms, đóng 2.401 ms theo thời gian, nhắc một lần |
-| `t_grip_low_battery` | pin 75% | vẫn tự dừng, mở 2.801 ms |
 | `t_line_read_match`, `t_line_missing` | đọc từng mắt, so mẫu; thiếu mạch, cắm lại, lỗi I2C | đạt, nhắc một lần |
 | `t_sonar_d7d8` | cảm biến ở D7/D8 | dò 55 ms, chỉ chạm chân D7, lưu `[10, 17]`; đọc sau đó chặn 1,2 ms, gọi lại trong 50 ms trả ngay số cũ |
 | `t_sonar_reversed_plug` | cắm ngược D8/D7 | tìm thấy ở cặp thứ hai |
@@ -204,7 +198,7 @@ MicroPython v1.22.2 ...
 | `t_color_missing` | không có cảm biến màu | `(0, 0, 0)`, sai, nhắc một lần |
 | `t_sensors_while_driving` | đọc 3 cảm biến mỗi 20 ms trong lúc đi 30 cm | đi 30,11 cm |
 
-Mô hình chỉ kiểm logic. Ngưỡng rung, ngưỡng line, ngưỡng so màu và các tham chiếu màu phải đo trên robot.
+Mô hình chỉ kiểm logic. Số giây của càng, ngưỡng line, ngưỡng so màu và các tham chiếu màu phải đo trên robot.
 
 **24/12 (cổng và chiều càng), `sim_sensors.py` 30/30:**
 
@@ -217,6 +211,19 @@ Mô hình chỉ kiểm logic. Ngưỡng rung, ngưỡng line, ngưỡng so màu 
 | `t_grip_bad_port` | cổng sai thì `ValueError` |
 | `t_grip_m1_m2_off_retries` | ghi I2C lỗi khi tắt M1, M2 thì thử lại; lỗi hẳn thì in cảnh báo |
 | `t_driver_m3_m4_reverse` | `vbot_mdv2.py` thật trên chân giả: M3, M4 đảo chiều và tắt đúng chân |
+
+**29/12 (càng chạy theo giây), `sim_sensors.py` 32/32:**
+
+| Bài | Kiểm |
+|---|---|
+| `t_grip_runs_for_seconds`, `t_grip_default_2_seconds` | 0,5 / 1 / 2,5 / 3,25 giây và bỏ trống (2 giây): động cơ chạy đúng số giây rồi tắt, trước và sau `setup()` |
+| `t_grip_five_seconds_most` | 5, 5,001, 60, vô cực: 5 giây |
+| `t_grip_zero_negative_not_a_number` | 0, số âm, `nan`, chuỗi, `None`: không chạy động cơ, không lỗi, lệnh đi đang chạy không bị cắt |
+| `t_grip_same_command_runs_full` | "mở", "mở", "đóng", "đóng": lần nào cũng đủ 2 giây |
+| `t_grip_holds_object` | kẹp vật: đẩy vào vật tới hết giờ rồi tắt |
+| `t_grip_stops_wheels_first` | gọi càng khi đang `move()`: bánh đứng yên trước khi càng chạy |
+| `t_grip_cut_by_stop`, `t_grip_overlap` | `stop()`, `stop_all()` cắt giữa chừng; lệnh càng thứ hai thay lệnh đầu và chạy đủ giây |
+| `t_grip_needs_no_imu` | không có MPU6050 vẫn chạy như thường |
 
 **Bộ đo trên mô phỏng** (`nice -n 10 python3 tests/sim_bench.py`): sau phần bước 1 (31 dòng như cũ), chạy `run_tests.py --step 2` với người đo giả: 25 dòng CSV, đúng số phép đo; siêu âm cắm ngược vẫn dò ra `17/10`; không dòng nào "KHÔNG ĐẠT".
 
@@ -237,7 +244,7 @@ python tools/run_tests.py --step 2                   # đủ 4 phần: grip, son
 python tools/run_tests.py --step 2 --only grip       # chỉ một phần
 python tools/run_tests.py --step 2 --only grip --grip-port M4   # càng cắm cổng khác M3
 python tools/run_tests.py --step 2 --battery low --only grip   # càng lúc pin yếu
-python tools/vbot_link.py cmd "grip open" "sonar read 5" "line led 1" "color check" "set grip_vib 0.008"
+python tools/vbot_link.py cmd "grip open 2.5" "sonar read 5" "line led 1" "color check"
 ```
 
 Robot chạy bản gộp trong RAM như bước 1, không ghi `main.py`. Riêng siêu âm có ghi một file nhỏ `vbot_config.json` vào flash (cặp chân tìm được).
@@ -246,24 +253,24 @@ Robot chạy bản gộp trong RAM như bước 1, không ghi `main.py`. Riêng 
 
 | Phần | Phép đo (Q17) | Thắng làm | Nhập |
 |---|---|---|---|
-| `grip` | mở, đóng, mở, mở lần nữa (siết), đóng, đóng lần nữa (siết), rồi kẹp vật | Robot đứng yên, không chạm tay vào robot khi càng chạy | Enter nếu càng mở hết, khép hết, siết nhẹ đúng; ghi chú nếu không |
+| `grip` | mở, đóng, mở, mở lần nữa, đóng, đóng lần nữa (mỗi lần 2 giây), rồi kẹp vật | Robot đứng yên trên sàn | Enter nếu càng mở hết, khép hết, tự tắt đúng; ghi chú nếu 2 giây thiếu hay thừa nhiều |
 | `sonar` | dò chân từ đầu, rồi đo vật cách 10, 30, 50 cm (5 lần mỗi khoảng) | Đặt vật phẳng vuông góc, đo từ mặt cảm biến | khoảng cách thật (Enter nếu đúng số script nói) |
 | `color` | học đỏ, xanh lá, xanh dương, nền, vạch; rồi đặt lại từng màu để robot so | Cảm biến màu nằm giữa mảnh màu; lần kiểm đặt lệch chỗ cũ một chút | không nhập số |
 | `line` | 5 mắt trên nền, 5 mắt trên vạch, mỗi chỗ đọc khi đèn trắng tắt và bật | Đặt robot ngang vạch để cả 5 mắt nằm trên vạch | ghi chú loại sàn, vạch nếu cần |
 
-CSV: `results/q17s2_<ngày>_<giờ>_<full|low>.csv`, cùng cột với bước 1, thêm cột `robot` (tên BLE) và `data` (số robot trả: rung từng phần, chân siêu âm, R/G/B và tỉ lệ màu, số analog từng mắt). Cột `q18_pass` ở bước 2 là kiểm hành vi (tự dừng đúng, khớp đúng màu, đúng 5 mắt), không phải mức Q18 vì Q18 chưa đặt mức cho cảm biến.
+CSV: `results/q17s2_<ngày>_<giờ>_<full|low>.csv`, cùng cột với bước 1, thêm cột `robot` (tên BLE) và `data` (số robot trả: thời gian càng chạy, chân siêu âm, R/G/B và tỉ lệ màu, số analog từng mắt). Cột `q18_pass` ở bước 2 là kiểm hành vi (càng chạy đủ giây và người xem thấy đúng, khớp đúng màu, đúng 5 mắt), không phải mức Q18 vì Q18 chưa đặt mức cho cảm biến.
 
 ### Cần xem trong kết quả
 
 - **Chiều càng (24/12):** bước "mở" càng phải mở ra, "đóng" phải khép lại, ở cổng đang cắm. Thử riêng M1 hay M2 nếu lớp có cắm càng ở đó, vì chưa đo M1, M2 quay cùng chiều với M3, M4.
-- **Càng:** `vib_run_min` (rung thấp nhất khi càng đang chạy) phải cao hơn hẳn 0,009 g, `vib_end` (hai cửa sổ cuối) phải dưới 0,009 g. Nếu `vib_run_min` sát ngưỡng thì càng sẽ dừng giữa chừng: chỉnh bằng `set grip_vib <g>` rồi chạy lại. Q17 cần đo trên ít nhất 2 robot, mỗi robot cả pin đầy và pin yếu.
+- **Càng (29/12):** 2 giây có đủ hết hành trình không, mở và đóng, pin đầy và pin yếu; thử số khác bằng `python tools/vbot_link.py cmd "grip open 2.5"`. Sau khi tới đầu hành trình động cơ bị ghì tới hết giờ: nghe và sờ xem có nóng, trượt ren không. Q17 cần đo trên ít nhất 2 robot.
 - **Siêu âm:** robot có dò ra `10/17` không (D7/D8 theo R&D). Sai số ở 10, 30, 50 cm.
 - **Màu:** các dòng `color_check_*` có khớp đúng một màu không; dòng `color_learn_*` cho số để chỉnh ngưỡng (`set chroma_tol`, `set bright_tol`) và để thay bảng màu có sẵn bằng số đo trên sa bàn.
 - **Line:** số analog trên nền và trên vạch so với ngưỡng 3.000, và đèn trắng bật có làm đổi số không (nếu có, ngưỡng phải tính lúc đèn bật vì khối màu bật đèn).
 
 ## Còn mở
 
-- Ngưỡng rung 0,009 g mới đo trên một robot (Q8).
+- Số giây mặc định 2 của càng là tạm, chưa chạy trên robot (Q8, 29/12).
 - Bảng màu có sẵn là số của Thuận, chưa đo với đèn trắng và giấy của sa bàn KDI.
 - Bản gộp nạp RAM tăng lên 71,7 KB. Ngày 21/12 robot đã nạp được bản gộp (có `vbot_sensors.py`) qua BLE và USB-C; nếu sau này robot báo `MemoryError` thì tách bench bước 2 thành bản gộp riêng không có phần đo bước 1.
 - Đèn trắng của mạch line có thể làm đổi số đọc của mắt line: chưa biết, bench đo cả hai trạng thái.

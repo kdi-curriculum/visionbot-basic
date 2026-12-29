@@ -9,7 +9,7 @@
 #     "KQ trace=start rows=N cols=ms,l,r,h,dl,dr", then packets "KQ tr=<k> d=<row>;<row>..." (at most 180 chars),
 #     then "KQ trace=end rows=N packets=K". Row: ms, left and right wheel deg, heading deg, left and right duty %.
 # Step 2 (docs/step2-sensors.md):
-#   grip <open|close> | grip port <M1|M2|M3|M4> | sonar probe | sonar read [n] | line [led 0|1]
+#   grip <open|close> [seconds] | grip port <M1|M2|M3|M4> | sonar probe | sonar read [n] | line [led 0|1]
 #   color learn <name> | color check
 # Motion and gripper commands run as tasks so "stop" works while they run.
 import time
@@ -135,26 +135,16 @@ def _j(vals, fmt='%d'):
     return '/'.join(fmt % v for v in vals)
 
 
-async def _grip(action):
-    robot.grip_log = []
+async def _grip(*a):
+    # a: action and, when given, seconds (robot.gripper() has the default)
     t0 = time.ticks_ms()
     try:
-        ok = await robot.gripper(action)
+        ok = await robot.gripper(*a)
     except Exception as e:
         _send('KQ result=error msg=%s' % str(e).replace(' ', '_'))
         return
     ms = time.ticks_diff(time.ticks_ms(), t0)
-    log = robot.grip_log or []
-    robot.grip_log = None
-    vib = [v for _, v, _ in log if v >= 0]
-    run = sorted(vib[:-2]) if len(vib) > 2 else []
-    s = 'KQ result=%s ok=%d ms=%d grip_ms=%d state=%s windows=%d bat=%.1f' % (
-        robot.last_result, 1 if ok else 0, ms, getattr(robot, 'grip_ms', ms), robot.grip_state, len(vib), _bat())
-    if run:
-        s += ' vib_run_min=%.4f vib_run_med=%.4f vib_run_max=%.4f' % (run[0], run[len(run) // 2], run[-1])
-    if vib:
-        s += ' vib_end=%s samples=%d' % (_j(vib[-2:], '%.4f'), log[-1][2])
-    _send(s)
+    _send('KQ result=%s ok=%d ms=%d grip_ms=%d bat=%.1f' % (robot.last_result, 1 if ok else 0, ms, robot.grip_ms, _bat()))
 
 
 _learned = {}
@@ -232,7 +222,7 @@ async def _handle(text):
             robot.setup_gripper(a[1])
             _send('KQ port=%s' % a[1])
         else:
-            asyncio.create_task(_grip(a[0]))
+            asyncio.create_task(_grip(*a))
     elif c in ('sonar', 'line', 'color'):
         await _sensor(c, a)
     elif c == 'stop':
@@ -258,7 +248,7 @@ async def _handle(text):
             robot.p[a[0]] = v
         _send('KQ %s=%s' % (a[0], v))
     elif c == 'params':
-        names = a or ('turn_ratio', 'lead', 'dead_left', 'dead_right', 'kp', 'kv', 'nudge_duty', 'grip_vib', 'grip_skip_ms')
+        names = a or ('turn_ratio', 'lead', 'dead_left', 'dead_right', 'kp', 'kv', 'nudge_duty', 'grip_duty')
         _send('KQ ' + ' '.join('%s=%s' % (k, robot.p.get(k)) for k in names))
     else:
         _send('KQ unknown=%s' % c)

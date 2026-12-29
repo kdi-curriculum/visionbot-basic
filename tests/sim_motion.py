@@ -137,9 +137,6 @@ class Plant:
         self.grip_slack = 0.0        # s of backlash still to take up
         self.grip_travel_s = 1.6     # full stroke at 60% duty
         self.grip_object = None      # closing stops here (an object between the jaws), e.g. 0.4
-        self.grip_vib = 0.0          # current accelerometer std (g)
-        self.grip_stall_ms = 0.0     # time spent pressing at an end
-        self.filter_on = True
 
     def md_down(self):
         return self.i2c_fail or sim_us() < self.md_off_until
@@ -147,7 +144,6 @@ class Plant:
     def imu_power_cut(self):
         # a power glitch: the chip comes back asleep and unconfigured
         self.mpu = dict(MPU_POWER_ON)
-        self.filter_on = False
 
     @property
     def grip_u(self):
@@ -164,28 +160,17 @@ class Plant:
     def _grip(self, dt):
         u = self.grip_u
         if abs(u) < 25:
-            self.grip_vib = 0.003
-            self.grip_stall_ms = 0.0
             return
         d = -1 if u > 0 else 1       # +1 = towards open
         if d != self.grip_dir:
             self.grip_dir = d
             self.grip_slack = 0.45
         if self.grip_slack > 0:
-            self.grip_slack -= dt
-            self.grip_vib = 0.03         # motor spins freely through the backlash
+            self.grip_slack -= dt    # motor spins freely through the backlash
             return
         rate = (abs(u) - 20) / 40 / self.grip_travel_s * self.battery
         lo = self.grip_object if (d < 0 and self.grip_object is not None) else 0.0
-        new = self.grip_pos + d * rate * dt
-        if new >= 1.0 or new <= lo:
-            self.grip_pos = 1.0 if new >= 1.0 else lo
-            self.grip_vib = 0.006        # pressing: 0.004..0.008 g (13/10)
-            self.grip_stall_ms += dt * 1000
-        else:
-            self.grip_pos = new
-            self.grip_vib = 0.02 + 0.01 * random.random()
-            self.grip_stall_ms = 0.0
+        self.grip_pos = max(lo, min(1.0, self.grip_pos + d * rate * dt))
 
     def _integrate(self, dt):
         while self.pending and self.pending[0][0] <= self.t:   # duty sent delay_s ago reaches the motor now
@@ -339,6 +324,7 @@ class FakeDriver:
     def _stop_esp(self, mask):
         # M3/M4 pins on the ESP32 itself: works without the I2C bus (vbot_mdv2.py)
         if mask in (4, 8):
+            PLANT.step()   # the motor ran until now
             PLANT.out[mask] = 0
 
     def battery(self):
@@ -381,8 +367,6 @@ class ImuBus:
         if sim_us() < PLANT.imu_off_until:
             raise OSError(19)
         PLANT.mpu[reg] = data[0]
-        if reg == 0x1A:
-            PLANT.filter_on = bool(data[0])
 
 
 real_imu.SoftI2C = ImuBus
@@ -402,16 +386,9 @@ class FakeImu(real_imu.Mpu6050):
             noise += random.gauss(0, 200)
         return int(round(-PLANT.rot * LSB + PLANT.bias + noise))
 
-    def accel_raw(self):
-        i2c_cost(0.6)
-        PLANT.step()
-        std = PLANT.grip_vib * (0.35 if PLANT.filter_on else 1.0)
-        z = 16384 * (1 + random.gauss(0, std))
-        return int(random.gauss(0, 30)), int(random.gauss(0, 30)), int(z)
-
 
 sys.modules['vbot_mdv2'] = types.SimpleNamespace(MotorDriverV2=FakeDriver)
-sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB, ACCEL_LSB_PER_G=16384)
+sys.modules['vbot_imu'] = types.SimpleNamespace(Mpu6050=FakeImu, GYRO_LSB_PER_DPS=LSB)
 import vbot  # noqa: E402
 import vbot_sensors  # noqa: E402
 
