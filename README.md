@@ -1,6 +1,6 @@
 # visionbot-basic
 
-Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot, dùng ở học phần VisionBot-M2.1. Lệnh gọn theo kiểu Rover, một khối khởi tạo, robot đi và quay chính xác nhờ encoder và cảm biến góc.
+Mục mở rộng OhStem (Yolo UNO, ORC Control Hub) cho robot Vision Bot của KDI. Lệnh gọn theo kiểu Rover, một khối khởi tạo, robot đi và quay chính xác nhờ encoder và cảm biến góc.
 
 Thiết kế đã chốt: `docs/decisions.md`.
 
@@ -8,15 +8,15 @@ Thiết kế đã chốt: `docs/decisions.md`.
 
 - Bước 1, lõi chuyển động Python (`vbot.py`): đã viết, đã kiểm trên mô phỏng, đã chạy bộ đo trên robot lượt pin đầy (đo bằng camera). Xem `docs/step1-motion-core.md` (API, cách thử trên robot bằng `tools/run_tests.py`).
 - Bước 2, càng kẹp và cảm biến (`vbot.py`, `vbot_sensors.py`): đã viết, đã kiểm trên mô phỏng; line đã chạy trên robot, bộ đo bước 2 chưa chạy. Xem `docs/step2-sensors.md` (API, `tools/run_tests.py --step 2`).
-- Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã cài vào app OhStem từ `main` và chạy khối di chuyển, khối line trên robot. Xem `docs/step3-blocks.md`.
-- Nhóm "Kiểm tra (debug)" (24/12): quay bánh theo số vòng (kê bánh khỏi mặt bàn) và xem điện áp pin; đã kiểm trên mô phỏng, chưa chạy trên robot.
+- Bước 3, khối Blockly (`definition.js`, `toolbox.xml`, `languages/`): đã cài vào app OhStem từ `main` và chạy khối di chuyển, khối line trên robot. Ngày 30/12 đổi bộ khối (tốc độ đặt riêng, icon mới), bản này chưa chạy trên robot. Xem `docs/step3-blocks.md`.
+- Nhóm "Kiểm tra robot" (24/12): quay bánh theo số vòng (kê bánh khỏi mặt bàn) và xem điện áp pin; đã kiểm trên mô phỏng, chưa chạy trên robot.
 
 ## Cài vào app.ohstem.vn
 
 1. Mở [app.ohstem.vn](https://app.ohstem.vn), chọn thiết bị Yolo UNO (ORC Control Hub), nối robot qua Bluetooth hay USB.
 2. Bấm **MỞ RỘNG** (trong danh sách nhóm khối).
 3. Dán link repo vào ô tìm: `https://github.com/kdi-curriculum/visionbot-basic`, chọn extension **VISION BOT** hiện ra.
-4. Nhóm **VISION BOT** (màu xanh mòng két) hiện trong danh sách khối. Kéo khối "khởi tạo Vision Bot bánh trái E1 bánh phải E2" lên đầu chương trình.
+4. Nhóm **VISION BOT** (màu xanh mòng két) hiện trong danh sách khối. Kéo khối "khởi tạo Vision Bot bánh trái E1 bánh phải E2" lên đầu chương trình. Muốn đi nhanh, chậm thì thêm khối "đặt tốc độ" (không đặt thì tốc độ 50).
 5. Khi nạp chương trình, app chép các file Python trong mục `libs` của `config.json` (`vbot.py`, `vbot_sensors.py`, `vbot_mdv2.py`, `vbot_imu.py`) vào robot, như với extension Rover.
 
 App chỉ đọc nhánh mặc định (`main`), không nhận link nhánh khác (đã thử 21/12). Muốn thử một nhánh chưa merge thì đóng gói zip rồi dùng nút **Tải lên file zip** trong MỞ RỘNG, cách làm ở `docs/step3-blocks.md`, mục "Thử trên robot".

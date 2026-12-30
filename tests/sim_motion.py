@@ -609,6 +609,95 @@ async def t_timed(out):
     return '%s (không giảm êm: %d ms)' % (note, hard)
 
 
+def spy_speeds(r):
+    # speed (0..100) each public command hands to its control loop
+    seen = []
+    run, turn, cont, spin = r._run_wheels, r._turn_gyro, r._continuous, r._spin_wheels
+    k = vbot.DEG_S_PER_SPEED
+
+    def run_wheels(gen, vl, vr, **kw):
+        seen.append(abs(vl) / k)
+        return run(gen, vl, vr, **kw)
+
+    def turn_gyro(gen, s, deg, sp):
+        seen.append(sp)
+        return turn(gen, s, deg, sp)
+
+    def continuous(vl, vr, hold):
+        seen.append(abs(vl) / k)
+        return cont(vl, vr, hold)
+
+    def spin_wheels(gen, vl, vr, deg):
+        seen.append(abs(vl or vr) / k)
+        return spin(gen, vl, vr, deg)
+
+    r._run_wheels, r._turn_gyro, r._continuous, r._spin_wheels = run_wheels, turn_gyro, continuous, spin_wheels
+    return seen
+
+
+async def four_moves(r, seen, *speed):
+    del seen[:]
+    assert await r.move_distance('forward', 5, *speed)
+    assert await r.turn_angle('right', 30, *speed)
+    assert await r.move_time('backward', 0.3, *speed)
+    await r.move('forward', *speed)
+    await asyncio.sleep_ms(200)
+    await r.stop()
+    return [round(v, 3) for v in seen]
+
+
+async def t_set_speed(out):
+    r = new_robot()
+    await r.setup()
+    seen = spy_speeds(r)
+    got = await four_moves(r, seen)
+    assert got == [50] * 4, 'default: %s' % got
+    r.set_speed(30)
+    got = await four_moves(r, seen)
+    assert got == [30] * 4, 'set_speed(30): %s' % got
+    got = await four_moves(r, seen, 70)
+    assert got == [70] * 4, 'a speed in the call wins: %s' % got
+    assert r.default_speed == 30, 'a speed in the call changed the set one: %s' % r.default_speed
+    # turn_wheel() and set_wheels() keep their own speeds
+    del seen[:]
+    assert await r.turn_wheel('both', 'forward', 0.2)
+    await r.set_wheels(80, 80)
+    await r.stop()
+    got = [round(v, 3) for v in seen]
+    assert set(got[:-1]) == {30} and got[-1] == 80, got      # 30: turn_wheel's own default
+    r.set_speed(60)
+    del seen[:]
+    assert await r.turn_wheel('both', 'forward', 0.2)
+    assert {round(v, 3) for v in seen} == {30}, 'turn_wheel took the set speed: %s' % seen
+    # same rules as a speed in a call: sign dropped, 0..100, not a number: 0 (no move)
+    for given, want in ((-40, 40), (500, 100), ('20', 20), ('abc', 0), (None, 0)):
+        r.set_speed(given)
+        assert r.default_speed == want, (given, r.default_speed)
+    x = PLANT.x
+    assert await r.move_distance('forward', 30) and PLANT.x == x and PLANT.u == [0, 0]
+    return 'mặc định 50; set_speed(30) cho 4 lệnh; tốc độ truyền thẳng thắng'
+
+
+async def t_set_speed_next_command(out):
+    # set_speed() from another task leaves the running command alone, also one still setting itself up
+    r = new_robot()
+    seen = spy_speeds(r)
+    task = asyncio.create_task(r.move_time('forward', 0.5))      # not set up yet: the command calls setup()
+    await asyncio.sleep_ms(100)
+    r.set_speed(20)
+    assert await task and [round(v, 3) for v in seen] == [50], seen
+    await r.move('forward')
+    await asyncio.sleep_ms(300)
+    r.set_speed(90)
+    target = r._cont
+    await asyncio.sleep_ms(300)
+    assert r._cont == target and round(abs(target[0]) / vbot.DEG_S_PER_SPEED, 3) == 20, (target, r._cont)
+    await r.move('forward')                                       # the next command takes it
+    assert round(abs(r._cont[0]) / vbot.DEG_S_PER_SPEED, 3) == 90, r._cont
+    await r.stop()
+    return 'đổi tốc độ không đổi lệnh đang chạy, lệnh kế tiếp nhận tốc độ mới'
+
+
 async def t_wheels_and_stop(out):
     r = new_robot()
     await r.setup()
@@ -990,7 +1079,7 @@ async def t_restart_without_reset(out):
 TESTS = [t_setup_and_auto_init, t_calib_restarts_when_moved, t_forward_30, t_distance_measured_wheel,
          t_forward_100_heading_hold, t_backward_20,
          t_turns, t_turn_speed_100_slows_down, t_stop_from_other_task, t_new_command_replaces, t_timed,
-         t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_slip_is_not_gyro_fault,
+         t_set_speed, t_set_speed_next_command, t_wheels_and_stop, t_low_speed, t_smooth_low_speed, t_blocked_wheel, t_gyro_fault, t_slip_is_not_gyro_fault,
          t_heading_hold_drift, t_turn_axle_stays, t_clamp_and_abs, t_readings,
          t_square_closes, t_i2c_lost, t_low_battery, t_repeated_continuous, t_i2c_write_error, t_restart_without_reset]
 

@@ -76,11 +76,16 @@ load('definition.js');
 const toolbox = fs.readFileSync(path.join(ROOT, 'toolbox.xml'), 'utf8');
 const types = [...toolbox.matchAll(/<block type="([a-z_0-9]+)"/g)].map((m) => m[1]);
 const defined = Object.keys(Blockly.Blocks).filter((t) => t.startsWith('vbot_'));
-check(types.length === 21 && new Set(types).size === 21, 'toolbox has 21 different blocks (' + types.length + ')');
-check(defined.every((t) => types.includes(t)) && types.every((t) => defined.includes(t)),
-  'toolbox lists exactly the defined vbot_ blocks');
+// blocks with their own speed socket: out of the toolbox since 30/12, still defined for saved programs
+const LEGACY = ['vbot_move_distance', 'vbot_turn_angle', 'vbot_move_time', 'vbot_move'];
+const ORDER = ['setup', 'set_speed', 'move_cm', 'turn', 'move_seconds', 'move_start', 'set_wheels', 'stop', 'distance',
+  'angle', 'reset', 'setup_gripper', 'gripper', 'line_detect', 'line_read', 'sonar_read', 'sonar_compare', 'color_read',
+  'color_is', 'color_is_builtin', 'turn_wheel', 'battery'].map((t) => 'vbot_' + t);
+check(types.join() === ORDER.join(), 'toolbox has the 22 blocks in order (' + types.join(' ').replace(/vbot_/g, '') + ')');
+check(defined.slice().sort().join() === types.concat(LEGACY).sort().join(),
+  'defined vbot_ blocks: the toolbox ones and the 4 old speed blocks');
 const labels = [...toolbox.matchAll(/<label text="([^"]+)"/g)].map((m) => m[1]);
-check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu', 'Kiểm tra (debug)']),
+check(JSON.stringify(labels) === JSON.stringify(['Di chuyển', 'Càng kẹp', 'Line 5 mắt', 'Siêu âm', 'Màu', 'Kiểm tra robot']),
   'toolbox labels: ' + labels.join(', '));
 check(types[0] === 'vbot_setup', 'setup block is first');
 check(/<label text="Càng kẹp"[^>]*><\/label>\s*<block type="vbot_setup_gripper">/.test(toolbox),
@@ -98,7 +103,7 @@ for (const m of toolbox.matchAll(/<block type="([a-z_0-9]+)">?[\s\S]*?<\/block>/
     problems.push(m[1] + ': ' + e.message);
   }
 }
-check(built === 21 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
+check(built === 22 && problems.length === 0, 'every toolbox block (with its sample values) builds ' + problems.join('; '));
 const tips = [];
 for (const b of ws0.getTopBlocks(false)) {
   if (!b.type.startsWith('vbot_')) continue;
@@ -136,7 +141,7 @@ check(oldGripper === "await robot.gripper('close', 2)\n", 'gripper block saved w
 const gripperRow = Blockly.Msg.VBOT_GRIPPER;
 check(gripperRow === '%1 %2 càng trong %3 giây', 'gripper text: ' + gripperRow);
 
-check(/<label text="Kiểm tra \(debug\)"[^>]*><\/label>\s*<block type="vbot_turn_wheel">[\s\S]*?<\/block>\s*<block type="vbot_battery">/.test(toolbox) &&
+check(/<label text="Kiểm tra robot"[^>]*><\/label>\s*<block type="vbot_turn_wheel">[\s\S]*?<\/block>\s*<block type="vbot_battery">/.test(toolbox) &&
   types.slice(-2).join() === 'vbot_turn_wheel,vbot_battery', 'debug group is last in the toolbox');
 
 const wheelWs = new Blockly.Workspace();
@@ -148,9 +153,94 @@ Blockly.Python.init(wheelWs);
 check(Blockly.Python.blockToCode(wheel) === "await robot.turn_wheel('left', 'forward', 0, 30)\n",
   'turn wheel with empty sockets: 0 revolutions, speed 30: ' + Blockly.Python.blockToCode(wheel).trim());
 
+// ---------------------------------------------------------------- set speed, moves without a speed, saved programs
+
+const codeOf = (xml) => {
+  const w = new Blockly.Workspace();
+  Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + xml + '</xml>'), w);
+  Blockly.Python.init(w);
+  const code = Blockly.Python.blockToCode(w.getTopBlocks(false)[0]);
+  return (Array.isArray(code) ? code[0] : code).trim();   // value blocks give [code, order]
+};
+const num = (name, v) => `<value name="${name}"><shadow type="math_number"><field name="NUM">${v}</field></shadow></value>`;
+const fromToolbox = (type) => toolbox.match(new RegExp('<block type="' + type + '">(?:</block>|[\\s\\S]*?\n    </block>)'))[0];
+const sameCode = (cases, what) => {
+  const wrong = cases.map(([xml, want]) => [codeOf(xml), want]).filter(([got, want]) => got !== want);
+  check(wrong.length === 0, what + wrong.map(([got, want]) => ' got ' + got + ', want ' + want).join(';'));
+};
+
+sameCode([
+  [fromToolbox('vbot_set_speed'), 'robot.set_speed(50)'],
+  [fromToolbox('vbot_move_cm'), "await robot.move_distance('forward', 30)"],
+  [fromToolbox('vbot_turn'), "await robot.turn_angle('right', 90)"],
+  [fromToolbox('vbot_move_seconds'), "await robot.move_time('forward', 2)"],
+  [fromToolbox('vbot_move_start'), "await robot.move('forward')"],
+  [fromToolbox('vbot_line_detect'), 'robot.line_match(0, 0, 1, 0, 0)'],
+  [fromToolbox('vbot_line_read'), 'robot.line_read(3)'],
+], 'toolbox defaults of the speed, move and line blocks:');
+sameCode([
+  ['<block type="vbot_set_speed"></block>', 'robot.set_speed(50)'],
+  ['<block type="vbot_move_cm"><field name="DIR">backward</field></block>', "await robot.move_distance('backward', 0)"],
+  ['<block type="vbot_turn"><field name="DIR">left</field></block>', "await robot.turn_angle('left', 0)"],
+  ['<block type="vbot_move_seconds"><field name="DIR">left</field></block>', "await robot.move_time('left', 0)"],
+  ['<block type="vbot_move_start"><field name="DIR">right</field></block>', "await robot.move('right')"],
+], 'new blocks with empty sockets:');
+sameCode([
+  ['<block type="vbot_move_distance"><field name="DIR">backward</field>' + num('CM', 20) + num('SPEED', 70) + '</block>',
+    "await robot.move_distance('backward', 20, 70)"],
+  ['<block type="vbot_turn_angle"><field name="DIR">left</field>' + num('DEG', 45) + num('SPEED', 30) + '</block>',
+    "await robot.turn_angle('left', 45, 30)"],
+  ['<block type="vbot_move_time"><field name="DIR">right</field>' + num('SPEED', 20) + num('SECONDS', 3) + '</block>',
+    "await robot.move_time('right', 3, 20)"],
+  ['<block type="vbot_move"><field name="DIR">backward</field>' + num('SPEED', 80) + '</block>',
+    "await robot.move('backward', 80)"],
+  ['<block type="vbot_move_distance"></block>', "await robot.move_distance('forward', 0, 50)"],
+  ['<block type="vbot_turn_angle"></block>', "await robot.turn_angle('left', 0, 50)"],
+  ['<block type="vbot_move_time"></block>', "await robot.move_time('forward', 0, 50)"],
+  ['<block type="vbot_move"></block>', "await robot.move('forward', 50)"],
+], 'programs saved with the old speed blocks open and generate the same code:');
+
+const lineRead = new Blockly.Workspace().newBlock('vbot_line_read').outputConnection.getCheck();
+check(lineRead.join() === 'Boolean,Number', 'line eye block fits "if" and number sockets: ' + lineRead);
+
+// direction dropdowns: arrow pictures, the alt text says the direction
+const arrows = (type) => new Blockly.Workspace().newBlock(type).getField('DIR').getOptions();
+const picture = (name) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(VBOT_ICONS[name]);
+const arrowCheck = (lang, names) => {
+  const straight = [['a_up', names[0], 'forward'], ['a_dn', names[1], 'backward']];
+  const all = straight.concat([['a_ccw', names[3], 'left'], ['a_cw', names[2], 'right']]);
+  const wrong = [['vbot_move_cm', straight], ['vbot_turn', [['a_cw', names[2], 'right'], ['a_ccw', names[3], 'left']]],
+    ['vbot_move_seconds', all], ['vbot_move_start', all]].filter(([type, want]) => {
+    const got = arrows(type);
+    return got.length !== want.length || want.some(([icon, alt, value], i) =>
+      got[i][0].src !== picture(icon) || got[i][0].alt !== alt || got[i][1] !== value);
+  }).map(([type]) => type);
+  check(wrong.length === 0, lang + ': arrow dropdowns, alt ' + names.join(' / ') + ' ' + wrong.join(', '));
+};
+arrowCheck('vi', ['tới', 'lùi', 'quay phải', 'quay trái']);
+load('languages/en.js');
+load('definition.js');
+arrowCheck('en', ['forward', 'backward', 'turn right', 'turn left']);
+load('languages/vi.js');
+load('definition.js');
+
+// every icon is well formed XML and used, and the images folder has no other file
+const iconNames = Object.keys(VBOT_ICONS);
+let badXml = '';
+try {
+  execFileSync('python3', ['-c', 'import json,sys,xml.etree.ElementTree as E\n' +
+    'for n,s in json.load(sys.stdin).items():\n' +
+    ' assert E.fromstring(s).tag=="{http://www.w3.org/2000/svg}svg", n'], { input: JSON.stringify(VBOT_ICONS), stdio: 'pipe' });
+} catch (e) {
+  badXml = String(e.stderr);
+}
+check(badXml === '' && iconNames.length === 17, iconNames.length + ' icons parse as SVG XML ' + badXml);
+const source = fs.readFileSync(path.join(ROOT, 'definition.js'), 'utf8').replace(/ICONS BEGIN[\s\S]*ICONS END/, '');
+const unused = iconNames.filter((n) => !source.includes('"' + n + '"'));
+check(unused.length === 0, 'no unused icon ' + unused.join(', '));
+
 // ---------------------------------------------------------------- sample program
 
-const num = (name, v) => `<value name="${name}"><shadow type="math_number"><field name="NUM">${v}</field></shadow></value>`;
 const print = (inner, next) => `<block type="text_print"><value name="TEXT">${inner}</value>${next ? '<next>' + next + '</next>' : ''}</block>`;
 const text = (s) => `<block type="text"><field name="TEXT">${s}</field></block>`;
 const chain = (blocks) => blocks.reduceRight((acc, b) => b.replace('%NEXT%', acc ? '<next>' + acc + '</next>' : ''), '');
@@ -161,6 +251,16 @@ const printSt = (inner) => `<block type="text_print"><value name="TEXT">${inner}
 const program = chain([
   st('vbot_setup', '<field name="LEFT">E1</field><field name="RIGHT">E2</field>'),
   st('vbot_reset'),
+  // the speed blocks first: there and back, so the rest of the program starts where the robot stands
+  st('vbot_set_speed', num('SPEED', 30)),
+  st('vbot_move_cm', '<field name="DIR">forward</field>' + num('CM', 10)),
+  st('vbot_move_cm', '<field name="DIR">backward</field>' + num('CM', 10)),
+  st('vbot_turn', '<field name="DIR">right</field>' + num('DEG', 45)),
+  st('vbot_turn', '<field name="DIR">left</field>' + num('DEG', 45)),
+  st('vbot_move_seconds', '<field name="DIR">forward</field>' + num('SECONDS', 0.5)),
+  st('vbot_move_seconds', '<field name="DIR">backward</field>' + num('SECONDS', 0.5)),
+  st('vbot_move_start', '<field name="DIR">left</field>'),
+  st('vbot_stop'),
   st('vbot_move_distance', '<field name="DIR">forward</field>' + num('CM', 30) + num('SPEED', 50)),
   st('vbot_turn_angle', '<field name="DIR">right</field>' + num('DEG', 90) + num('SPEED', 50)),
   st('vbot_move_time', '<field name="DIR">left</field>' + num('SPEED', 50) + num('SECONDS', 1)),
@@ -195,10 +295,12 @@ const program = chain([
 const ws = new Blockly.Workspace();
 Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + program + '</xml>'), ws);
 const usedTypes = new Set(ws.getAllBlocks(false).map((b) => b.type).filter((t) => t.startsWith('vbot_')));
-check(usedTypes.size === 21, 'sample program uses all 21 blocks (' + usedTypes.size + ')');
+check(usedTypes.size === 26, 'sample program uses all 26 blocks (' + usedTypes.size + ')');
 const code = Blockly.Python.workspaceToCode(ws);
 const expect = [
   'from vbot import *', 'await robot.setup(E1, E2)', 'robot.reset_distance_angle()',
+  'robot.set_speed(30)', "await robot.move_distance('forward', 10)", "await robot.turn_angle('left', 45)",
+  "await robot.move_time('backward', 0.5)", "await robot.move('left')",
   "await robot.move_distance('forward', 30, 50)", "await robot.turn_angle('right', 90, 50)",
   "await robot.move_time('left', 1, 50)", "await robot.move('forward', 40)", 'await robot.set_wheels(30, -30)',
   'await robot.stop()', 'print(robot.distance())', 'print(robot.angle())', 'robot.setup_gripper(M2)',

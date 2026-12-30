@@ -39,12 +39,12 @@ robot.is_color('red')                  # 'red' | 'green' | 'blue', không cần 
 |---|---|---|---|
 | `setup_gripper(port)` | khởi tạo càng ở cổng [M1/M2/M3/M4] (Q8, 24/12) | | |
 | `gripper(action, seconds=2)` | [mở/đóng] càng trong N giây (Q8, 29/12) | có | `True` / `False` |
-| `line_match(s1..s5)` | cảm biến line phát hiện S1 … S5 (Q10) | | đúng/sai |
-| `line_read(i)` | cảm biến line đọc giá trị [S1…S5] | | 0 hoặc 1 |
-| `sonar_cm()` | đọc cảm biến khoảng cách (cm) (Q11) | | số |
-| `sonar_cm() < N` | cảm biến khoảng cách [< / >] N cm | | đúng/sai |
-| `color()` | cảm biến màu (Q12) | | `(R, G, B)` |
-| `is_color(x)` | đang thấy màu [giá trị] / đang thấy màu [đỏ/xanh lá/xanh dương] | | đúng/sai |
+| `line_match(s1..s5)` | thấy vạch [○/●] × 5 (Q10, chữ theo Q20) | | đúng/sai |
+| `line_read(i)` | mắt [S1…S5] thấy vạch | | 0 hoặc 1 |
+| `sonar_cm()` | khoảng cách phía trước (cm) (Q11) | | số |
+| `sonar_cm() < N` | vật phía trước [gần hơn/xa hơn] N cm | | đúng/sai |
+| `color()` | màu đang thấy (Q12) | | `(R, G, B)` |
+| `is_color(x)` | đang thấy màu giống ( ) / đang thấy màu [đỏ/xanh lá/xanh dương] | | đúng/sai |
 
 `robot.last_result` sau lệnh càng: `done` (chạy đủ số giây) hoặc `cut`. `robot.grip_ms` là thời gian động cơ càng đã chạy ở lệnh gần nhất.
 

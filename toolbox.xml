@@ -3,21 +3,19 @@
     <block type="vbot_setup"></block>
     <sep gap="30"></sep>
     <label text="Di chuyển" web-class="blockLabelStyle"></label>
-    <block type="vbot_move_distance">
+    <block type="vbot_set_speed">
+      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    </block>
+    <block type="vbot_move_cm">
       <value name="CM"><shadow type="math_number"><field name="NUM">30</field></shadow></value>
-      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
     </block>
-    <block type="vbot_turn_angle">
+    <block type="vbot_turn">
       <value name="DEG"><shadow type="math_number"><field name="NUM">90</field></shadow></value>
-      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
     </block>
-    <block type="vbot_move_time">
-      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
+    <block type="vbot_move_seconds">
       <value name="SECONDS"><shadow type="math_number"><field name="NUM">2</field></shadow></value>
     </block>
-    <block type="vbot_move">
-      <value name="SPEED"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
-    </block>
+    <block type="vbot_move_start"></block>
     <block type="vbot_set_wheels">
       <value name="LEFT"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
       <value name="RIGHT"><shadow type="math_number"><field name="NUM">50</field></shadow></value>
@@ -34,8 +32,12 @@
     </block>
     <sep gap="30"></sep>
     <label text="Line 5 mắt" web-class="blockLabelStyle"></label>
-    <block type="vbot_line_detect"></block>
-    <block type="vbot_line_read"></block>
+    <block type="vbot_line_detect">
+      <field name="S3">1</field>
+    </block>
+    <block type="vbot_line_read">
+      <field name="EYE">3</field>
+    </block>
     <sep gap="30"></sep>
     <label text="Siêu âm" web-class="blockLabelStyle"></label>
     <block type="vbot_sonar_read"></block>
@@ -48,7 +50,7 @@
     <block type="vbot_color_is"></block>
     <block type="vbot_color_is_builtin"></block>
     <sep gap="30"></sep>
-    <label text="Kiểm tra (debug)" web-class="blockLabelStyle"></label>
+    <label text="Kiểm tra robot" web-class="blockLabelStyle"></label>
     <block type="vbot_turn_wheel">
       <value name="REVS"><shadow type="math_number"><field name="NUM">10</field></shadow></value>
       <value name="SPEED"><shadow type="math_number"><field name="NUM">30</field></shadow></value>

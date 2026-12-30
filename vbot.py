@@ -41,6 +41,7 @@ E1 = 16
 E2 = 32
 _BOTH = 48  # E1 | E2
 _GRIP_DEFAULT = M3  # gripper motor (DC motor + lead screw, no encoder, no end switch) without setup_gripper()
+_SPEED_DEFAULT = 50  # speed of a move / turn command without one, when set_speed() was not called
 # the gripper runs for a time (Q8, 29/12). _GRIP_SECONDS is provisional, not run on the robot: R&D measured on 13/10
 # (M4 port, 7.2 V) about 2.2 s to open and 2.3 s to close
 _GRIP_SECONDS = 2
@@ -258,6 +259,7 @@ class VisionBot:
         self._batt_warned = False
         # step 2: gripper state and sensors, created on first use
         self.grip_port = _GRIP_DEFAULT  # M1..M4, see setup_gripper()
+        self.default_speed = _SPEED_DEFAULT  # 0..100, see set_speed()
         self.grip_ms = 0           # duration of the last gripper command
         self._grip_owner = None    # generation of the gripper command that turned the gripper motor on
         self._grip_cmd = None      # generation of the latest gripper command
@@ -1354,11 +1356,15 @@ class VisionBot:
 
     # ------------------------------------------------------------------ public commands (Q6, Q14)
 
-    async def move_distance(self, direction, cm, speed=50):
+    def set_speed(self, speed):
+        # speed (0..100) of the next move_distance / turn_angle / move_time / move called without one
+        self.default_speed = self._speed(speed)
+
+    async def move_distance(self, direction, cm, speed=None):
         # 'forward' / 'backward' cm centimetres; waits until done. Returns True when the distance was reached.
         s = self._dir(direction, ('forward', 'backward'))
+        sp = self._speed(self.default_speed if speed is None else speed)
         await self._ensure_ready()
-        sp = self._speed(speed)
         cm = abs(float(cm))
         if sp == 0 or cm == 0:
             return True
@@ -1368,11 +1374,11 @@ class VisionBot:
         v = sp * DEG_S_PER_SPEED * s
         return await self._guard(gen, self._run_wheels(gen, v, v, target=target * s, hold=True)) == 'done'
 
-    async def turn_angle(self, direction, degrees, speed=50):
+    async def turn_angle(self, direction, degrees, speed=None):
         # 'left' / 'right' degrees, in place; waits until done. Returns True when the angle was reached.
         s = self._dir(direction, ('left', 'right'))
+        sp = self._speed(self.default_speed if speed is None else speed)
         await self._ensure_ready()
-        sp = self._speed(speed)
         deg = abs(float(degrees))
         if sp == 0 or deg == 0:
             return True
@@ -1413,11 +1419,11 @@ class VisionBot:
             self._spin = False
         return res == 'done'
 
-    async def move_time(self, direction, seconds, speed=50):
+    async def move_time(self, direction, seconds, speed=None):
         # 'forward' / 'backward' / 'left' / 'right' for N seconds; waits until done.
         s = self._dir(direction, ('forward', 'backward', 'left', 'right'))
+        sp = self._speed(self.default_speed if speed is None else speed)
         await self._ensure_ready()
-        sp = self._speed(speed)
         ms = int(abs(float(seconds)) * 1000)
         if ms == 0:
             return True
@@ -1432,13 +1438,13 @@ class VisionBot:
         self._goal = None
         return await self._guard(gen, self._run_wheels(gen, s * v, -s * v, duration_ms=ms)) == 'done'
 
-    async def move(self, direction, speed=50):
+    async def move(self, direction, speed=None):
         # 'forward' / 'backward' / 'left' / 'right' until another move command or stop(); returns at once.
         # Called again and again in a loop (line following), it keeps one control task and only changes its
         # target speeds, so the robot keeps moving smoothly (a new task per call would restart from 0).
         s = self._dir(direction, ('forward', 'backward', 'left', 'right'))
+        v = self._speed(self.default_speed if speed is None else speed) * DEG_S_PER_SPEED
         await self._ensure_ready()
-        v = self._speed(speed) * DEG_S_PER_SPEED
         if direction in ('forward', 'backward'):
             await self._continuous(s * v, s * v, True)
         else:
@@ -1856,8 +1862,10 @@ def _halt_motors():
                         md.stop(_BOTH)
                     except Exception:
                         pass
-                # a program run again without a reset starts on M3 unless it has its own gripper setup block
+                # a program run again without a reset starts on M3 unless it has its own gripper setup block,
+                # and at the default speed unless it sets one
                 robot.setup_gripper(_GRIP_DEFAULT)
+                robot.set_speed(_SPEED_DEFAULT)
                 break
             except KeyboardInterrupt:
                 pass  # raised before kbd_intr(-1) took effect: stop again

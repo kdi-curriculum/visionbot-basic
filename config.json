@@ -1,6 +1,6 @@
 {
     "name": "VISION BOT",
-    "description": "Thư viện dành cho robot Vision Bot học phần M2.1",
+    "description": "Thư viện dành cho robot Vision Bot",
     "libs": [
         "vbot.py",
         "vbot_sensors.py",

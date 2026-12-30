@@ -51,6 +51,8 @@ Chú thích:
 
 **Thêm sau lượt rà này:** Q19 (24/12, nhóm kiểm tra phần cứng: quay bánh theo số vòng, điện áp pin): code đã làm, đã kiểm trên mô phỏng, chưa chạy trên robot.
 
+Q20 (30/12, khối "đặt tốc độ" và `set_speed()`, icon theo loại lệnh, mũi tên trong ô hướng, chữ khối mới, bỏ "M2.1" ở chỗ người dùng thấy): code đã làm, đã kiểm bằng Blockly trên Node và mô phỏng, đã xem ảnh khối trong trang app; chưa cài thử bằng link hay zip, chưa chạy trên robot. Bảng trên ghi theo bản khối 22/12.
+
 ### Q18 trên robot (main, pin 7,3 đến 7,5 V, camera)
 
 Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở phía xa ô (`docs/gearbox.md` mục 5). Vì vậy các dòng sát mức phải đo lại bằng thước.

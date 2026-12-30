@@ -303,6 +303,15 @@ def t_next_program_uses_m3():
     return 'chạy lại chương trình không có khối khởi tạo càng: càng ở M3'
 
 
+def t_next_program_default_speed():
+    head = "from vbot import *\nfrom yolo_uno import *\n\nasync def main():\n  await robot.setup(E1, E2)\n"
+    tail = "  await robot.move_distance('forward', 5)\n\nrun_loop(main())\n"
+    r = S.new_robot()
+    run_to_end(head + "  robot.set_speed(20)\n" + tail, r)
+    assert r.default_speed == 50, 'speed kept for the next program: %s' % r.default_speed
+    return 'chương trình đặt tốc độ 20 chạy xong: lần sau lại là 50'
+
+
 def t_stop_gripper_half_way_then_close():
     # closed, then Stop while opening, then "close" in the next program: the whole 2 seconds
     head = "from vbot import *\nfrom yolo_uno import *\n\nasync def main():\n"
@@ -417,7 +426,8 @@ def t_stop_all_still_works():
 
 TESTS = [t_guard_installed, t_reproduce_incident, t_stop_wheels, t_stop_wheels_yolo_import_first, t_stop_turn_wheel,
          t_stop_gripper,
-         t_stop_gripper_each_port, t_next_program_uses_m3, t_stop_gripper_half_way_then_close,
+         t_stop_gripper_each_port, t_next_program_uses_m3, t_next_program_default_speed,
+         t_stop_gripper_half_way_then_close,
          t_stop_firmware_lets_interrupt_through, t_second_ctrl_c_during_stop, t_stop_before_setup,
          t_program_end_stops_motors, t_stop_all_still_works]
 
