@@ -15,7 +15,7 @@
   <line x1="105.77" y1="54.27" x2="65.27" y2="75.03" stroke="#38bdf8" stroke-opacity="0.9" stroke-width="3.2" stroke-dasharray="7,5" stroke-linecap="round"/>
   <line x1="105.77" y1="54.27" x2="68.03" y2="48.88" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="2.8" stroke-dasharray="7,5" stroke-linecap="round"/>
 
-  <!-- Vision Bot M2.1 Bold Technical Line-Art -->
+  <!-- Vision Bot Bold Technical Line-Art -->
   <g id="logo-robot">
     <g id="far-wheel">
 <path d="M 180.76 152.76 L 183.11 151.78 L 185.67 151.31 L 188.35 151.33 L 191.11 151.87 L 193.87 152.9 L 196.55 154.4 L 199.11 156.33 L 201.46 158.64 L 203.57 161.28 L 205.36 164.18 L 206.81 167.27 L 207.86 170.48 L 208.51 173.72 L 208.73 176.92 L 208.51 179.99 L 207.86 182.86 L 206.81 185.47 L 205.36 187.74 L 203.57 189.62 L 201.46 191.07 L 195.16 194.46 L 197.27 193.01 L 199.06 191.13 L 200.51 188.86 L 201.56 186.25 L 202.21 183.38 L 202.43 180.3 L 202.21 177.11 L 201.56 173.87 L 200.51 170.66 L 199.06 167.57 L 197.27 164.67 L 195.16 162.03 L 192.81 159.71 L 190.25 157.79 L 187.56 156.29 L 184.81 155.26 L 182.05 154.72 L 179.37 154.69 L 176.81 155.17 L 174.45 156.15 Z" fill="#061d4a" stroke="#ffffff" stroke-width="2.77" stroke-linejoin="round"/>
@@ -143,6 +143,6 @@
     <text x="348" y="150" font-size="44" font-weight="bold" letter-spacing="1">VISION</text>
     <text x="348" y="198" font-size="44" font-weight="bold" letter-spacing="1">BOT</text>
     <line x1="278" y1="218" x2="418" y2="218" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
-    <text x="348" y="246" font-size="20" font-weight="bold" fill="#bae6fd" letter-spacing="2">M2.1 · KDI</text>
+    <text x="348" y="246" font-size="20" font-weight="bold" fill="#bae6fd" letter-spacing="2">KDI</text>
   </g>
 </svg>

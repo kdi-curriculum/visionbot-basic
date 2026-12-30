@@ -27,7 +27,8 @@ Lõi chuyển động của thư viện `visionbot-basic`, viết bằng MicroPy
 from vbot import *
 
 await robot.setup(E1, E2)                       # bánh trái E1, bánh phải E2 (mặc định)
-await robot.move_distance('forward', 30, 50)    # 'forward' | 'backward', cm, tốc độ 0..100
+robot.set_speed(50)                              # tốc độ của lệnh di chuyển không ghi tốc độ (mặc định 50)
+await robot.move_distance('forward', 30, 50)    # 'forward' | 'backward', cm, tốc độ 0..100 (bỏ trống: đã đặt)
 await robot.turn_angle('right', 90, 50)         # 'left' | 'right', độ, tốc độ
 await robot.move_time('left', 2, 50)            # 'forward' | 'backward' | 'left' | 'right', giây, tốc độ
 await robot.move('forward', 50)                 # chạy mãi, trả về ngay
@@ -43,11 +44,12 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 | Lệnh | Khối dự kiến (Q6, Q7) | Chờ xong | Trả về |
 |---|---|---|---|
 | `setup(left, right)` | khởi tạo Vision Bot bánh trái [E1] bánh phải [E2] | có (khoảng 1,2 giây) | |
-| `move_distance(dir, cm, speed)` | di chuyển [tới/lùi] [30] cm tốc độ 50 | có | `True` khi tới đích; `False` khi bị cắt, bị chặn, hết giờ |
-| `turn_angle(dir, deg, speed)` | quay [trái/phải] [90] độ tốc độ 50 | có | như trên; `False` cả khi còn sai quá 2 độ sau 8 xung chốt |
-| `move_time(dir, s, speed)` | di chuyển [...] tốc độ 50 trong [2] giây | có (thêm đoạn giảm tốc khi đi tới, lùi nhanh hơn 130 độ bánh/giây) | `True` khi hết giờ bình thường |
-| `move(dir, speed)` | di chuyển [...] tốc độ 50 | không | |
-| `set_wheels(l, r)` | bánh trái [_] bánh phải [_] | không | hai số 0 thì phanh rồi nhả |
+| `move_distance(dir, cm, speed)` | di chuyển [↑/↓] [30] cm | có | `True` khi tới đích; `False` khi bị cắt, bị chặn, hết giờ |
+| `turn_angle(dir, deg, speed)` | quay [↻/↺] [90] độ | có | như trên; `False` cả khi còn sai quá 2 độ sau 8 xung chốt |
+| `move_time(dir, s, speed)` | di chuyển [...] trong [2] giây | có (thêm đoạn giảm tốc khi đi tới, lùi nhanh hơn 130 độ bánh/giây) | `True` khi hết giờ bình thường |
+| `move(dir, speed)` | bắt đầu di chuyển [...] | không | |
+| `set_speed(speed)` | đặt tốc độ [50] | không | không cần `setup()`; xem "Tốc độ đặt riêng" |
+| `set_wheels(l, r)` | quay bánh trái [_] bánh phải [_] | không | hai số 0 thì phanh rồi nhả |
 | `stop()` | dừng | có (giảm tốc nếu đang đi thẳng nhanh, rồi 150 ms phanh) | |
 | `distance()`, `angle()` | quãng đường đã đi (cm), góc quay của robot (độ) | | số, làm tròn 0,1 |
 | `reset_distance_angle()` | đặt lại quãng đường và góc về 0 | | |
@@ -55,6 +57,8 @@ robot.battery()                                 # điện áp pin (V), -1 khi kh
 | `battery()` | điện áp pin (V) | | số vôn (bước 0,1); -1 khi không đọc được mạch động cơ |
 
 `robot.last_result` ghi lí do kết thúc lệnh gần nhất: `done`, `cut` (lệnh khác hay `stop()` cắt), `stopped`, `blocked_left`, `blocked_right`, `timeout`, `inexact`, `i2c`, `error`. Bench dùng trường này; khối không cần.
+
+**Tốc độ đặt riêng (30/12, Q20).** `set_speed(speed)` đặt tốc độ cho `move_distance`, `turn_angle`, `move_time`, `move` khi lời gọi không ghi `speed` (`speed=None`). Mặc định 50. Ghi `speed` trong lời gọi thì dùng số đó, tốc độ đã đặt không đổi. Trị sai kiểu hay ngoài khoảng xử như `speed` trong lời gọi: bỏ dấu, kẹp 0..100, không phải số thì 0 (lệnh không chạy). Lệnh lấy tốc độ lúc được gọi, nên đặt tốc độ mới không đổi lệnh đang chạy (kể cả lệnh còn đang tự khởi tạo). `turn_wheel` (mặc định 30) và `set_wheels` giữ tốc độ riêng. App chạy lại chương trình có thể không reset robot, nên cuối `run_loop()` tốc độ về 50, cùng chỗ cổng càng về M3.
 
 ## Cách chạy bên trong
 

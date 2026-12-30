@@ -140,6 +140,14 @@ Nguyên tắc (Thắng, 21/12, sau Q12): tập trung vào lệnh, không lấy b
 
 - **Q19 Nhóm lệnh debug (24/12, Thắng):** "Thêm Nhóm lệnh debug vào thư viện. Để quay bánh theo số vòng. (robot không di chuyển). Xem số pin". Nhãn mới cuối toolbox "Kiểm tra (debug)": khối "quay bánh [trái/phải/cả hai] [tới/lùi] [10] vòng tốc độ [30]" và khối giá trị "điện áp pin (V)". Cách hiểu (chưa hỏi lại): robot được kê bánh khỏi mặt bàn, khối chỉ quay bánh, không giữ hướng, không tính vào quãng đường. Chi tiết: `docs/step1-motion-core.md`, mục "Nhóm kiểm tra phần cứng".
 
+- **Q20 Tốc độ đặt riêng, mỗi loại lệnh một icon (30/12, Thắng duyệt bản nháp):**
+  - Tốc độ đặt bằng khối "đặt tốc độ (50)" (kiểu VEX, SPIKE), thay ô tốc độ trong từng khối (thay phần tốc độ của Q6). Không đặt thì là 50. Khối hai bánh và khối quay bánh theo vòng giữ tốc độ riêng. Bốn khối cũ bỏ khỏi toolbox nhưng vẫn mở và chạy được trong chương trình đã lưu.
+  - Mỗi loại lệnh một icon (thay ý "icon robot" của Q13).
+  - Hướng trong ô chọn là ảnh mũi tên như khối xBot trong app OhStem; riêng quay dùng mũi tên vòng (↻ phải, ↺ trái) vì robot quay tại chỗ.
+  - Chữ trên khối theo bản nháp đã duyệt; nhãn "Kiểm tra (debug)" thành "Kiểm tra robot".
+  - Bỏ mã "M2.1" ở chỗ người dùng thấy (mô tả extension, README, poster).
+  - Tên thư viện CHƯA chốt: giữ "VISION BOT".
+
 ## Dữ kiện thêm (tra sau Q2)
 
 - 14/10 đã đo, đã sửa lệnh xoay trong `rnd/tools/main_ble.py` (`rnd/notes/pid-quay-2026-10-14.md`): lố trung bình giảm từ 11,8 đến 23,8 độ xuống còn 0,5 đến 2,0 độ; mỗi lần xoay 90 độ mất 2,1 đến 2,6 giây. Nguyên nhân lố: duty bị kẹp ở mức sàn 30 đến 35%, robot tăng tốc rồi trôi theo quán tính. Pin đầy cũng không chữa được lố.
