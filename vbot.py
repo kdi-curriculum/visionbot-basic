@@ -1488,6 +1488,7 @@ class VisionBot:
         R.sync(now)
         base = [L.pos, R.pos]    # references without the heading correction
         cur = [0.0, 0.0]         # ramped wheel speeds
+        last = [0.0, 0.0]        # wheel targets (deg/s) of the last step, to see a new target
         k = 0.0                  # heading correction (wheel deg)
         h_int = 0.0
         seg = None               # straight segment start: (heading, left pos, right pos)
@@ -1563,9 +1564,17 @@ class VisionBot:
                 k = 0.0
                 seg = None
                 self._goal = None
-            for i, w in ((0, L), (1, R)):
+            for i, w, vt in ((0, L, vl), (1, R, vr)):
                 off = k if i == 0 else -k
-                if abs(base[i] + off + cur[i] * dt - w.pos) < p['lag_max']:
+                if not straight and abs(vt - last[i]) > DEG_S_PER_SPEED:
+                    # new wheel target (set_wheels, turn): forget the old lag or lead, keep at most 6 deg of it.
+                    # Robot 22/12: the body dragged a slow wheel 95 deg ahead of its reference, then the wheel
+                    # waited with duty 0 for the reference through six commands (1.4 s).
+                    base[i] = w.pos - off + _clamp(base[i] + off - w.pos, -6.0, 6.0)
+                last[i] = vt
+                new = base[i] + off + cur[i] * dt
+                # the reference waits for a wheel far behind, but always moves when the step closes the gap
+                if abs(new - w.pos) < p['lag_max'] or abs(new - w.pos) < abs(base[i] + off - w.pos):
                     base[i] += cur[i] * dt
                 # a side that stops (set_wheels with one side 0): a wheel still rolling past its reference is not
                 # pushed back (24/12: the slow motor rolls on), the reference goes with it until it stands
