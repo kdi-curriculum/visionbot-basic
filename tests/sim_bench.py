@@ -209,7 +209,9 @@ def step2(loop, link, said, out):
         r = by["sonar_%d" % cm][0]
         got_cm = float(r["data"].split("cm=")[1].split()[0])
         assert abs(got_cm - cm - 0.4) < 0.5 and r["ruler"] == str(cm), r
-    assert [r["robot_result"] for r in by["grip_open"]] == ["gripped", "gripped", "nudge"], by["grip_open"]
+    assert [r["robot_result"] for r in by["grip_open"]] == ["done", "done", "done"], by["grip_open"]
+    for r in by["grip_open"] + by["grip_close"] + by["grip_object"]:   # 2 seconds each, also the same again
+        assert 2000 <= float(r["data"].split("grip_ms=")[1].split()[0]) <= 2100, r
     assert all(r["robot"] == "ohstem-sim" for r in rows)
     print("PASS sim_bench bước 2: %d dòng CSV, %d câu hỏi, file %s" % (len(rows), len(asked), files[0]))
     for t in ("grip_open", "grip_object", "sonar_probe", "sonar_30", "color_check_green", "line_line_led1"):

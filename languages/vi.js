@@ -32,8 +32,8 @@ Blockly.Msg.VBOT_SETUP_GRIPPER = "%1 khởi tạo càng ở cổng %2";
 Blockly.Msg.VBOT_SETUP_GRIPPER_TOOLTIP = "Chọn cổng cắm động cơ càng; không có khối này thì càng ở cổng M3.";
 Blockly.Msg.VBOT_OPEN = "mở";
 Blockly.Msg.VBOT_CLOSE = "đóng";
-Blockly.Msg.VBOT_GRIPPER = "%1 %2 càng";
-Blockly.Msg.VBOT_GRIPPER_TOOLTIP = "Dừng robot rồi mở hoặc đóng càng, càng tự dừng khi chạm vật hay hết hành trình.";
+Blockly.Msg.VBOT_GRIPPER = "%1 %2 càng trong %3 giây";
+Blockly.Msg.VBOT_GRIPPER_TOOLTIP = "Dừng robot rồi mở hoặc đóng càng trong số giây đã nhập (tối đa 5 giây), hết giờ thì tắt động cơ càng.";
 
 Blockly.Msg.VBOT_LINE_SEEN = "thấy vạch";
 Blockly.Msg.VBOT_LINE_NONE = "không thấy vạch";

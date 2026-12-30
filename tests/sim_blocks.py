@@ -80,8 +80,8 @@ def main():
         errs.append('backed away to %.1f cm, wanted about 10 (object > 40 cm), 5 cm further at most' % back)
     if r.grip_port != S.vbot.M2:
         errs.append('gripper port %s' % r.grip_port)
-    if r.grip_state != 'close' or S.PLANT.grip_pos != 0.0:
-        errs.append('gripper not closed: %s %s' % (r.grip_state, S.PLANT.grip_pos))
+    if S.PLANT.grip_dir != -1 or S.PLANT.grip_pos > 0.05:
+        errs.append('gripper not closed: %s %s' % (S.PLANT.grip_dir, S.PLANT.grip_pos))
     if S.PLANT.u != [0, 0] or S.PLANT.grip_u != 0:
         errs.append('motors still on %s %s' % (S.PLANT.u, S.PLANT.grip_u))
     if not F.WORLD.led:
@@ -124,8 +124,9 @@ def run_ohstem(loop, src):
     errs = []
     if lines[:1] != ['App started']:
         errs.append('no App started')
-    if r.grip_state != 'close':
-        errs.append('gripper %s' % r.grip_state)
+    # generated before 29/12: gripper('close') without seconds must still run (towards closed) and end off
+    if S.PLANT.grip_dir != -1 or S.PLANT.grip_u != 0 or not 2000 <= r.grip_ms <= 2030:
+        errs.append('gripper %s %s %s ms' % (S.PLANT.grip_dir, S.PLANT.grip_u, r.grip_ms))
     d = S.PLANT.distance()
     # 30 cm, then forward until the object (60 cm from the start) is under 20 cm; stop() slows the robot down first, so
     # it may run on 14 cm further at speed 50 (the hard brake: 38 to 42)

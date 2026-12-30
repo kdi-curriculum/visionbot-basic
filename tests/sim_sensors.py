@@ -3,8 +3,8 @@
 Run: nice -n 10 python3 tests/sim_sensors.py [test_name ...]
 
 Uses the virtual clock, wheel and gyro model of tests/sim_motion.py, plus a gripper model (lead screw with
-backlash, vibration levels measured 13/10/2026) and fake sensors (tests/fake_machine.py). Checks the logic only:
-the thresholds still have to be measured on the robot (tools/run_tests.py --step 2).
+backlash) and fake sensors (tests/fake_machine.py). Checks the logic only: the gripper seconds and the sensor
+thresholds still have to be measured on the robot (tools/run_tests.py --step 2).
 """
 import asyncio
 import contextlib
@@ -30,23 +30,112 @@ def ms():
 
 # ---------------------------------------------------------------- gripper
 
-async def t_grip_open_close(out):
+@contextlib.contextmanager
+def motor_runs():
+    # every run of an M1..M4 output, seen at the driver: [port, duty, on (ms), time it was on (ms) or None]
+    runs = []
+    orig = S.FakeDriver.set_motors
+
+    def spy(self, mask, speed):
+        res = orig(self, mask, speed)
+        if speed and mask < 16:
+            runs.append([mask, speed, ms(), None])
+        elif not speed:
+            for run in runs:
+                if run[3] is None and mask & run[0]:
+                    run[3] = ms() - run[2]
+        return res
+
+    S.FakeDriver.set_motors = spy
+    try:
+        yield runs
+    finally:
+        S.FakeDriver.set_motors = orig
+
+
+def opened():
+    return S.PLANT.grip_pos > 0.9
+
+
+def closed():
+    return S.PLANT.grip_pos < 0.05
+
+
+def ran(run, duty, run_ms):
+    # one run of M3 with this duty that lasted run_ms, then off
+    assert run[:2] == [vbot.M3, duty] and run[3] is not None and run_ms <= run[3] <= run_ms + 30, (run, run_ms)
+
+
+async def t_grip_runs_for_seconds(out):
+    for ready in (False, True):
+        r = S.new_robot()
+        if ready:
+            await r.setup()
+        for seconds in (0.5, 1, '2.5', 3.25):
+            run_ms = int(float(seconds) * 1000)
+            with motor_runs() as runs:
+                assert await r.gripper('open', seconds) is True
+                assert S.PLANT.grip_u == 0 and r.last_result == 'done' and not r._moving, (r.last_result, r._moving)
+                assert await r.gripper('close', seconds) is True
+            assert len(runs) == 2, runs
+            ran(runs[0], -60, run_ms)
+            ran(runs[1], 60, run_ms)
+            assert run_ms <= r.grip_ms <= run_ms + 30 and S.PLANT.grip_u == 0, (run_ms, r.grip_ms)
+    assert 'càng' not in out.text(), out.text()
+    return '0,5 / 1 / 2,5 / 3,25 giây: đúng số giây rồi tắt'
+
+
+async def t_grip_default_2_seconds(out):
     r = S.new_robot()
     await r.setup()
-    r.grip_log = []
-    ok = await r.gripper('open')
-    t_open = r.grip_ms
-    assert ok and r.last_result == 'gripped', r.last_result
-    assert S.PLANT.grip_pos == 1.0 and S.PLANT.grip_u == 0, (S.PLANT.grip_pos, S.PLANT.grip_u)
-    assert S.PLANT.filter_on, 'low pass filter not restored'
-    assert r.grip_state == 'open'
-    run = [v for _, v, _ in r.grip_log[:-2]]
-    ok = await r.gripper('close')
-    t_close = r.grip_ms
-    assert ok and r.last_result == 'gripped' and S.PLANT.grip_pos == 0.0, (r.last_result, S.PLANT.grip_pos)
-    assert 2000 < t_open < 3000 and 2000 < t_close < 3000, (t_open, t_close)
-    assert not r._moving
-    return 'mở %d ms, đóng %d ms; rung khi chạy %.3f..%.3f g' % (t_open, t_close, min(run), max(run))
+    with motor_runs() as runs:
+        assert await r.gripper('open') and opened()
+        assert await r.gripper('close') and closed()
+    ran(runs[0], -60, 2000)
+    ran(runs[1], 60, 2000)
+    return 'không ghi số giây: 2 giây'
+
+
+async def t_grip_five_seconds_most(out):
+    r = S.new_robot()
+    with motor_runs() as runs:
+        for seconds in (5, 5.001, 60, float('inf')):
+            assert await r.gripper('open', seconds)
+    assert len(runs) == 4, runs
+    for run in runs:
+        ran(run, -60, 5000)
+    assert S.PLANT.grip_u == 0
+    return '5, 5,001, 60, vô cực: 5 giây'
+
+
+async def t_grip_zero_negative_not_a_number(out):
+    r = S.new_robot()
+    with motor_runs() as runs:
+        for seconds in (0, -1, -0.5, float('nan'), float('-inf'), '', 'abc', None, [2]):
+            assert await r.gripper('open', seconds) is True, seconds
+    assert not runs and r._md is None, (runs, r._md)
+    assert out.text().count('số giây của càng phải là số') == 4, out.text()
+    # nothing runs, so a running command goes on
+    await r.setup()
+    await r.move('forward', 40)
+    await asyncio.sleep_ms(500)
+    await r.gripper('close', 0)
+    await asyncio.sleep_ms(200)
+    assert r._moving and abs(S.PLANT.w[0]) > 100, S.PLANT.w
+    await r.stop()
+    return '0, số âm, không phải số: không chạy động cơ, không lỗi'
+
+
+async def t_grip_same_command_runs_full(out):
+    r = S.new_robot()
+    await r.setup()
+    with motor_runs() as runs:
+        for action in ('open', 'open', 'close', 'close'):
+            assert await r.gripper(action, 2)
+    assert len(runs) == 4, runs
+    for run, duty in zip(runs, (-60, -60, 60, 60)):
+        ran(run, duty, 2000)
+    return 'gọi lại "mở", "đóng": chạy đủ 2 giây'
 
 
 async def t_grip_holds_object(out):
@@ -54,13 +143,10 @@ async def t_grip_holds_object(out):
     await r.setup()
     await r.gripper('open')
     S.PLANT.grip_object = 0.4
-    ok = await r.gripper('close')
-    assert ok and r.last_result == 'gripped' and abs(S.PLANT.grip_pos - 0.4) < 1e-9, S.PLANT.grip_pos
-    t = r.grip_ms
-    ok = await r.gripper('close')   # same state: one short squeeze
-    assert ok and r.last_result == 'nudge' and 250 <= r.grip_ms <= 400, (r.last_result, r.grip_ms)
-    assert S.PLANT.grip_u == 0
-    return 'kẹp vật sau %d ms; gọi lại "đóng": siết %d ms' % (t, r.grip_ms)
+    with motor_runs() as runs:
+        assert await r.gripper('close', 3)
+    ran(runs[0], 60, 3000)   # pushes against the object until the time is up
+    assert abs(S.PLANT.grip_pos - 0.4) < 1e-9 and S.PLANT.grip_u == 0, S.PLANT.grip_pos
 
 
 async def t_grip_stops_wheels_first(out):
@@ -90,35 +176,24 @@ async def t_grip_stops_wheels_first(out):
     return 'bánh còn %.1f/%.1f độ/giây khi càng bắt đầu chạy' % (wl, wr)
 
 
-async def t_grip_timeout(out):
-    r = S.new_robot()
-    await r.setup()
-    S.PLANT.grip_travel_s = 100.0   # never reaches the end
-    ok = await r.gripper('open')
-    assert ok and r.last_result == 'timeout' and 3500 <= r.grip_ms < 3600, (r.last_result, r.grip_ms)
-    assert 'chưa thấy bị ghì' in out.text() and S.PLANT.grip_u == 0
-    return 'dừng sau %d ms' % r.grip_ms
-
-
 async def t_grip_cut_by_stop(out):
     r = S.new_robot()
     await r.setup()
-    task = asyncio.create_task(r.gripper('open'))
+    task = asyncio.create_task(r.gripper('open', 5))
     await asyncio.sleep_ms(900)
     assert S.PLANT.grip_u < 0       # opening
     t0 = ms()
     await r.stop()
     await asyncio.sleep_ms(5)
     assert S.PLANT.grip_u == 0, 'gripper still on after stop()'
-    res = await task
-    assert res is False and r.grip_state is None and S.PLANT.filter_on, (res, r.grip_state)
+    assert (await task) is False and r.grip_ms < 1500, r.grip_ms
     # before setup too
     r = S.new_robot()
-    task = asyncio.create_task(r.gripper('close'))
+    task = asyncio.create_task(r.gripper('close', 5))
     await asyncio.sleep_ms(500)
     await r.stop()
     await asyncio.sleep_ms(5)
-    assert S.PLANT.grip_u == 0 and (await task) is False
+    assert S.PLANT.grip_u == 0 and (await task) is False and r.last_result == 'cut' and r.grip_ms < 600
     # app stop button
     r = S.new_robot()
     task = asyncio.create_task(r.gripper('open'))
@@ -129,28 +204,17 @@ async def t_grip_cut_by_stop(out):
     return 'càng tắt sau %d ms' % (ms() - t0)
 
 
-async def t_grip_no_imu(out):
+async def t_grip_needs_no_imu(out):
     r = S.new_robot()
     vbot.Mpu6050 = S._raise_oserror
     try:
-        ok = await r.gripper('open')
-        t = r.grip_ms
-        ok2 = await r.gripper('close')
+        with motor_runs() as runs:
+            assert await r.gripper('open') and await r.gripper('close')
     finally:
         vbot.Mpu6050 = S.FakeImu
-    assert ok and ok2 and r.last_result == 'timed', r.last_result
-    assert 2050 <= t <= 2200 and 2350 <= r.grip_ms <= 2500, (t, r.grip_ms)
-    assert out.text().count('càng chạy theo thời gian') == 1
-    return 'mở %d ms, đóng %d ms theo thời gian' % (t, r.grip_ms)
-
-
-async def t_grip_low_battery(out):
-    r = S.new_robot()
-    S.PLANT.battery = 0.75
-    await r.setup()
-    ok = await r.gripper('open')
-    assert ok and r.last_result == 'gripped' and S.PLANT.grip_pos == 1.0, (r.last_result, S.PLANT.grip_pos)
-    return 'pin 75%%: mở %d ms' % r.grip_ms
+    ran(runs[0], -60, 2000)
+    ran(runs[1], 60, 2000)
+    assert r._imu is None and out.text() == '', out.text()
 
 
 async def t_grip_bad_action(out):
@@ -192,8 +256,8 @@ def all_off():
 async def t_grip_default_m3(out):
     r = S.new_robot()
     with motor_writes() as seen:
-        assert await r.gripper('open') and S.PLANT.grip_pos == 1.0
-        assert await r.gripper('close') and S.PLANT.grip_pos == 0.0
+        assert await r.gripper('open') and opened()
+        assert await r.gripper('close') and closed()
     assert r.grip_port == vbot.M3 == 4
     assert seen == [(vbot.M3, -60), (vbot.M3, 60)], seen
     assert all_off()
@@ -218,8 +282,8 @@ async def t_grip_each_port(out):
                     await r.setup()
                     r.setup_gripper(port)
                 assert not seen, seen
-                assert await r.gripper('open') and S.PLANT.grip_pos == 1.0
-                assert await r.gripper('close') and S.PLANT.grip_pos == 0.0
+                assert await r.gripper('open') and opened()
+                assert await r.gripper('close') and closed()
             assert r.grip_port == port and seen == [(port, -60), (port, 60)], (name, block_first, seen)
             assert all_off()
     return 'M1..M4: chỉ cổng đã chọn chạy, khối càng trước hay sau khởi tạo robot'
@@ -246,7 +310,7 @@ async def t_grip_stop_each_port(out):
                     vbot.stop_all()
                 await asyncio.sleep_ms(5)
                 assert all_off(), (name, how, ready, S.PLANT.out)
-                assert (await task) is False and S.PLANT.filter_on
+                assert (await task) is False
                 await r.stop()
     return 'stop(), stop_all(), lệnh di chuyển mới: cổng nào cũng tắt'
 
@@ -265,17 +329,10 @@ async def t_grip_change_port_while_running(out):
             await asyncio.sleep_ms(50)
             assert S.PLANT.out[old] == -60 and not task.done(), S.PLANT.out
             r.setup_gripper(new)
-            assert all_off() and r.grip_state is None and not r._moving, (S.PLANT.out, r.grip_state)
-            assert (await task) is False and all_off() and S.PLANT.filter_on
+            assert all_off() and not r._moving, S.PLANT.out
+            assert (await task) is False and all_off()
             S.PLANT.grip_port = new
-            assert await r.gripper('close') and r.grip_state == 'close' and S.PLANT.grip_pos == 0.0
-    # a finished gripper state is forgotten on another port, kept on the same one
-    r = S.new_robot()
-    await r.gripper('open')
-    r.setup_gripper('M3')
-    assert r.grip_state == 'open'
-    r.setup_gripper('M1')
-    assert r.grip_state is None
+            assert await r.gripper('close') and closed()
 
 
 async def t_grip_change_port_and_wheels(out):
@@ -634,7 +691,7 @@ async def t_sensors_while_driving(out):
 
 
 async def t_grip_overlap(out):
-    # a second gripper command while the first runs: the second one owns the motor, reports the truth
+    # a second gripper command while the first runs: the second one owns the motor for its whole time
     res = []
     for ready in (False, True):
         r = S.new_robot()
@@ -644,10 +701,9 @@ async def t_grip_overlap(out):
         await asyncio.sleep_ms(1000)
         ok_b = await r.gripper('close')
         ok_a = await a
-        assert ok_a is False and ok_b and r.last_result == 'gripped', (ready, ok_a, ok_b, r.last_result)
-        assert S.PLANT.grip_pos == 0.0 and r.grip_state == 'close' and S.PLANT.grip_u == 0, (ready, S.PLANT.grip_pos)
-        assert S.PLANT.filter_on
-        res.append('%s: đóng hẳn sau %d ms' % ('đã khởi tạo' if ready else 'chưa khởi tạo', r.grip_ms))
+        assert ok_a is False and ok_b and r.last_result == 'done', (ready, ok_a, ok_b, r.last_result)
+        assert closed() and S.PLANT.grip_u == 0 and 2000 <= r.grip_ms <= 2030, (ready, S.PLANT.grip_pos, r.grip_ms)
+        res.append('%s: lệnh sau chạy %d ms' % ('đã khởi tạo' if ready else 'chưa khởi tạo', r.grip_ms))
     return '; '.join(res)
 
 
@@ -665,8 +721,9 @@ async def t_grip_off_without_i2c(out):
     S.PLANT.i2c_fail = False
 
 
-TESTS = [t_grip_open_close, t_grip_holds_object, t_grip_stops_wheels_first, t_grip_timeout, t_grip_cut_by_stop,
-         t_grip_no_imu, t_grip_low_battery, t_grip_bad_action, t_grip_overlap, t_grip_off_without_i2c,
+TESTS = [t_grip_runs_for_seconds, t_grip_default_2_seconds, t_grip_five_seconds_most, t_grip_zero_negative_not_a_number,
+         t_grip_same_command_runs_full, t_grip_holds_object, t_grip_stops_wheels_first, t_grip_cut_by_stop,
+         t_grip_needs_no_imu, t_grip_bad_action, t_grip_overlap, t_grip_off_without_i2c,
          t_grip_default_m3, t_grip_each_port, t_grip_stop_each_port, t_grip_change_port_while_running,
          t_grip_change_port_and_wheels, t_grip_bad_port, t_grip_m1_m2_off_retries, t_driver_m3_m4_reverse,
          t_line_read_match, t_line_missing, t_sonar_d7d8,

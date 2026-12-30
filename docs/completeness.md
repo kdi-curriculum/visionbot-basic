@@ -32,8 +32,8 @@ Chú thích:
 | Q5 Quên khối khởi tạo thì tự khởi tạo, in nhắc | đã làm | chưa chạy | |
 | Q6 Sáu khối di chuyển (cm, độ, giây, chạy mãi, hai bánh, dừng) | đã làm | đã chạy | Khối đi N cm, quay N độ, chạy mãi, hai bánh, dừng: chạy trong app. Đi N giây: chỉ chạy qua bench (Python), chưa chạy bằng khối |
 | Q7 Quãng đường, góc quay, đặt lại | đã làm | đã chạy | Dùng trong chương trình đưa robot về chỗ xuất phát (`pos.py`, app 21/12) |
-| Q8 Một khối "[mở/đóng] càng", tự dừng theo rung IMU | đã làm | chưa chạy | Ngưỡng 0,009 g mới đo trên một robot (13/10). Q17 cần ít nhất 2 robot. 24/12: thêm khối chọn cổng (mặc định M3), đảo chiều, chưa chạy |
-| Q9 Càng tự dừng bánh trước khi chạy, nhớ trạng thái, siết một nhịp | đã làm | chưa chạy | Cách hiểu Q9 "chưa hỏi lại" (chờ Thắng xác nhận) |
+| Q8 Một khối "[mở/đóng] càng trong N giây" (29/12, thay cách tự dừng theo rung IMU) | đã làm | chưa chạy | Số 2 giây là tạm (R&D đo 13/10 trên M4: mở 2,2, đóng 2,3 giây). Q17 cần ít nhất 2 robot. 24/12: thêm khối chọn cổng (mặc định M3), đảo chiều, chưa chạy |
+| Q9 Càng tự dừng bánh trước khi chạy; gọi lại cùng lệnh chạy đủ giây (29/12, thay nhớ trạng thái và siết một nhịp) | đã làm | chưa chạy | Cách hiểu Q9 "chưa hỏi lại" (chờ Thắng xác nhận) |
 | Q10 Line 5 mắt: so mẫu, đọc một mắt | đã làm | đã chạy | Nhiều lượt dò line trong app. Số thô trên robot: nền khoảng 3.900, vạch 2.100 đến 2.600, nên ngưỡng 3.000 đúng. Chưa biết đèn trắng có làm đổi số không |
 | Q11 Siêu âm: hai khối, tự dò chân, lưu cặp chân, 999 khi hỏng | đã làm | chưa chạy | |
 | Q12 Màu: đọc, so với biến, so với đỏ/xanh lá/xanh dương | đã làm | chưa chạy | Bảng màu có sẵn là số của Thuận, chưa đo với giấy sa bàn |
@@ -89,7 +89,7 @@ Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở 
 ## Các nhóm việc
 
 - **Khối Blockly:** không còn mục code nào chốt mà chưa làm. Icon ô nhóm chỉ sửa được khi thử trong app (cần biết app đọc `icon` thế nào), còn tên nhóm chờ Thắng. Không mở PR.
-- **Cảm biến:** code đủ theo Q8–Q12. Phần còn lại là đo trên robot (ngưỡng rung, bảng màu, đèn trắng với line). Không mở PR. Lưu `turn_ratio`, `lead` vẫn để sau như step1 đã chốt: số này thuộc bộ điều khiển bánh (PR #4 đang đổi), và step1 đặt điều kiện là có số đo nhiều robot.
+- **Cảm biến:** code đủ theo Q8–Q12. Phần còn lại là đo trên robot (số giây của càng, bảng màu, đèn trắng với line). Không mở PR. Lưu `turn_ratio`, `lead` vẫn để sau như step1 đã chốt: số này thuộc bộ điều khiển bánh (PR #4 đang đổi), và step1 đặt điều kiện là có số đo nhiều robot.
 - **Tài liệu cho giáo viên, học sinh:** PR #8 (`docs/guide-teacher.md`, `docs/guide-student.md`).
 - **Test:** PR #7 (`tests/run_all.sh`, GitHub Actions trên mỗi PR).
 
@@ -108,6 +108,6 @@ Camera sai khoảng ±3% về quãng và tới khoảng 1,5° về hướng ở 
 Việc tay của Thắng đã ghi trong `results/handoff/BAN-GIAO.md` vẫn giữ (thước 30 cm, giữ bánh, pin yếu; quay bánh 10 vòng đã đo 24/12). Danh sách đủ:
 
 - **Bước 1, sau khi chốt PR #4:** đo lại bằng thước đi 30 cm tới và lùi, vì camera và encoder lệch nhau khoảng 10% (tính với 1.152; theo 1.092 còn 3 đến 6% khi tiến). Số xung mỗi vòng đã chốt 24/12 là 1.092 (`gearbox.md` mục 2), đo thêm trên robot khác. Đi 100 cm (cần chỗ dài 1,3 m). Chặn bánh trái, bánh phải. Đo lại quay 180°. Đo tốc độ 1 bằng bản cuối của PR #4. Làm lại toàn bộ lúc pin yếu (khoảng 6,8 V). Đo tốc tối đa để chốt `RPM_AT_SPEED_100` (`gearbox.md` mục 6).
-- **Bước 2** (`run_tests.py --step 2`): đo càng trên ít nhất 2 robot, mỗi robot cả pin đầy và pin yếu (ngưỡng rung 0,009 g). Siêu âm: dò chân, đo ở 10, 30, 50 cm. Màu: học rồi so chéo 5 màu, lấy số để thay bảng màu có sẵn. Line: đọc số khi đèn trắng tắt và khi bật.
+- **Bước 2** (`run_tests.py --step 2`): đo càng trên ít nhất 2 robot, mỗi robot cả pin đầy và pin yếu (2 giây có đủ hành trình không). Siêu âm: dò chân, đo ở 10, 30, 50 cm. Màu: học rồi so chéo 5 màu, lấy số để thay bảng màu có sẵn. Line: đọc số khi đèn trắng tắt và khi bật.
 - **Bước 3, trong app:** chạy bằng khối các phần còn thiếu (đi N giây, càng, siêu âm, màu, sự kiện nút BOOT dừng, nút dừng của app tắt bánh và càng). Xem ô nhóm VISION BOT có icon không khi cài bằng link từ `main`.
 - **Khởi tạo:** lắc robot lúc hiệu chỉnh (đèn đỏ, hiệu chỉnh lại); bỏ khối khởi tạo (in nhắc, tự khởi tạo).

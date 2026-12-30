@@ -32,8 +32,8 @@ Blockly.Msg.VBOT_SETUP_GRIPPER = "%1 set up gripper on port %2";
 Blockly.Msg.VBOT_SETUP_GRIPPER_TOOLTIP = "Choose the port of the gripper motor; without this block the gripper is on M3.";
 Blockly.Msg.VBOT_OPEN = "open";
 Blockly.Msg.VBOT_CLOSE = "close";
-Blockly.Msg.VBOT_GRIPPER = "%1 %2 gripper";
-Blockly.Msg.VBOT_GRIPPER_TOOLTIP = "Stop the robot, then open or close the gripper; it stops by itself on an object or at the end.";
+Blockly.Msg.VBOT_GRIPPER = "%1 %2 gripper for %3 seconds";
+Blockly.Msg.VBOT_GRIPPER_TOOLTIP = "Stop the robot, then open or close the gripper for the given seconds (5 at most), then turn the gripper motor off.";
 
 Blockly.Msg.VBOT_LINE_SEEN = "line";
 Blockly.Msg.VBOT_LINE_NONE = "no line";

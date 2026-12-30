@@ -97,13 +97,6 @@ def fmt(v):
     return str(v)
 
 
-def fmt4(v):
-    # vibration numbers (0.0061 g) need 4 decimals
-    if isinstance(v, float):
-        return ("%.4f" % v).rstrip("0").rstrip(".")
-    return str(v)
-
-
 class Bench:
     cam = None          # camera.BenchCamera with --camera
     grip_port = "M3"    # --grip-port
@@ -158,7 +151,7 @@ class Bench:
             "dev_l_pct": fmt(d.get("dev_l")), "dev_r_pct": fmt(d.get("dev_r")), "ruler": fmt(ruler),
             "ruler_lateral_cm": fmt(lateral), "q18_limit": limit,
             "q18_pass": "" if ok is None else ("dat" if ok else "KHONG DAT"), "note": note,
-            "data": " ".join("%s=%s" % (k, fmt4(v)) for k, v in d.items() if k not in DATA_SKIP),
+            "data": " ".join("%s=%s" % (k, fmt(v)) for k, v in d.items() if k not in DATA_SKIP),
             "trace_file": self.last_trace,
         }
         row.update(self.camera_fields())
@@ -364,33 +357,31 @@ class Bench:
     # ---------------------------------------------------------------- step 2 (docs/step2-sensors.md)
 
     async def grip(self):
-        say("\n=== Càng kẹp (cổng %s) tự dừng khi bị ghì (Q8, Q9: ngưỡng rung tạm 0,009 g, 2 cửa sổ 100 ms, "
-            "tối đa 3,5 giây) ===" % self.grip_port)
+        say("\n=== Càng kẹp (cổng %s) chạy theo giây (Q8: mặc định 2 giây, số tạm; tối đa 5 giây) ===" % self.grip_port)
         await self.cmd("grip port " + self.grip_port, 10)
-        say("Robot đứng yên trên sàn, không chạm vào robot trong lúc càng chạy (tay chạm làm rung, sai số đo).")
+        say("Robot đứng yên trên sàn. Ghi chú nếu 2 giây chưa hết hành trình hoặc thừa nhiều (động cơ bị ghì, kêu).")
         steps = [("open", "mở", "Càng có mở hết không"), ("close", "đóng", "Càng có khép hết không"),
-                 ("open", "mở", "Càng có mở hết không"), ("open", "mở lần nữa (đang mở: chỉ siết một nhịp)", "Càng có đứng yên, chỉ siết nhẹ không"),
-                 ("close", "đóng", "Càng có khép hết không"), ("close", "đóng lần nữa (đang khép: chỉ siết một nhịp)", "Càng có chỉ siết nhẹ không")]
+                 ("open", "mở", "Càng có mở hết không"),
+                 ("open", "mở lần nữa (đang mở: vẫn chạy đủ 2 giây)", "Càng có tắt sau khoảng 2 giây, không hỏng gì không"),
+                 ("close", "đóng", "Càng có khép hết không"),
+                 ("close", "đóng lần nữa (đang khép: vẫn chạy đủ 2 giây)", "Càng có tắt sau khoảng 2 giây, không hỏng gì không")]
         for rep, (act, vi, q) in enumerate(steps, 1):
             if not await wait_enter("Càng: %s (bước %d/%d)." % (vi, rep, len(steps))):
                 continue
             c = "grip " + act
             d = await self.run("grip", "grip_%s" % act, rep, c, 20)
-            say("    robot: %s sau %s ms; rung khi chạy %s..%s g (giữa %s), 2 cửa sổ cuối %s g" % (
-                d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_run_min")), fmt(d.get("vib_run_max")),
-                fmt(d.get("vib_run_med")), fmt(d.get("vib_end"))))
+            say("    robot: %s sau %s ms" % (d.get("result"), fmt(d.get("grip_ms"))))
             note = await ask("    %s? (Enter nếu đúng, ghi chú nếu không): " % q)
-            want = ("nudge",) if "lần nữa" in vi else ("gripped",)
-            ok = d.get("result") in want and not note
-            self.write("grip", "grip_%s" % act, rep, c, d, None, None, "kết quả %s, người xem thấy đúng" % "/".join(want), ok, note)
+            ok = d.get("result") == "done" and not note
+            self.write("grip", "grip_%s" % act, rep, c, d, None, None, "chạy đủ giây, người xem thấy đúng", ok, note)
         if await wait_enter("Kẹp vật: mở càng, đặt một vật nhỏ (hộp giấy, khối gỗ) giữa hai càng, rồi đóng."):
             await self.cmd("grip open", 20)
             await ask("    Đặt vật giữa hai càng rồi Enter: ")
             c = "grip close"
             d = await self.run("grip", "grip_object", 1, c, 20)
-            say("    robot: %s sau %s ms, 2 cửa sổ cuối %s g" % (d.get("result"), fmt(d.get("grip_ms")), fmt(d.get("vib_end"))))
+            say("    robot: %s sau %s ms" % (d.get("result"), fmt(d.get("grip_ms"))))
             note = await ask("    Càng có giữ chặt vật và tự tắt (hết tiếng kêu) không? (Enter nếu có, ghi chú nếu không): ")
-            ok = d.get("result") == "gripped" and not note
+            ok = d.get("result") == "done" and not note
             self.write("grip", "grip_object", 1, c, d, None, None, "giữ vật, tự tắt", ok, note)
         say("    Q17: đo phần càng trên ít nhất 2 robot (cột robot trong CSV ghi tên BLE).")
 

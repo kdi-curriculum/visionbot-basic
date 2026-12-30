@@ -121,6 +121,21 @@ const portCode = ports.map((p) => {
 check(portCode.join('') === ports.map((p) => 'robot.setup_gripper(' + p + ')\n').join(''),
   'gripper setup generates one call per port: ' + portCode.join('').trim().split('\n').join(' / '));
 
+// gripper block: seconds, 2 in the toolbox; a program saved before 29/12 (no SECONDS) still opens and gets 2
+const gripperCode = (xml) => {
+  const w = new Blockly.Workspace();
+  Blockly.Xml.domToWorkspace(textToDom('<xml xmlns="https://developers.google.com/blockly/xml">' + xml + '</xml>'), w);
+  Blockly.Python.init(w);
+  return Blockly.Python.blockToCode(w.getTopBlocks(false)[0]);
+};
+const gripperTool = toolbox.match(/<block type="vbot_gripper">[\s\S]*?<\/block>/);
+check(!!gripperTool && gripperCode(gripperTool[0]) === "await robot.gripper('open', 2)\n",
+  'gripper toolbox block: 2 seconds: ' + (gripperTool && gripperCode(gripperTool[0]).trim()));
+const oldGripper = gripperCode('<block type="vbot_gripper"><field name="ACTION">close</field></block>');
+check(oldGripper === "await robot.gripper('close', 2)\n", 'gripper block saved without SECONDS: ' + oldGripper.trim());
+const gripperRow = Blockly.Msg.VBOT_GRIPPER;
+check(gripperRow === '%1 %2 càng trong %3 giây', 'gripper text: ' + gripperRow);
+
 check(/<label text="Kiểm tra \(debug\)"[^>]*><\/label>\s*<block type="vbot_turn_wheel">[\s\S]*?<\/block>\s*<block type="vbot_battery">/.test(toolbox) &&
   types.slice(-2).join() === 'vbot_turn_wheel,vbot_battery', 'debug group is last in the toolbox');
 
@@ -155,8 +170,8 @@ const program = chain([
   printSt('<block type="vbot_distance"></block>'),
   printSt('<block type="vbot_angle"></block>'),
   st('vbot_setup_gripper', '<field name="PORT">M2</field>'),
-  st('vbot_gripper', '<field name="ACTION">open</field>'),
-  st('vbot_gripper', '<field name="ACTION">close</field>'),
+  st('vbot_gripper', '<field name="ACTION">open</field>' + num('SECONDS', 1.5)),
+  st('vbot_gripper', '<field name="ACTION">close</field>'),   // saved before 29/12: no SECONDS
   `<block type="variables_set"><field name="VAR">learned</field><value name="VALUE"><block type="vbot_color_read"></block></value>%NEXT%</block>`,
   printSt('<block type="variables_get"><field name="VAR">learned</field></block>'),
   ifThen('<block type="vbot_color_is"><value name="COLOR"><block type="variables_get"><field name="VAR">learned</field></block></value></block>',
@@ -187,8 +202,8 @@ const expect = [
   "await robot.move_distance('forward', 30, 50)", "await robot.turn_angle('right', 90, 50)",
   "await robot.move_time('left', 1, 50)", "await robot.move('forward', 40)", 'await robot.set_wheels(30, -30)',
   'await robot.stop()', 'print(robot.distance())', 'print(robot.angle())', 'robot.setup_gripper(M2)',
-  "await robot.gripper('open')",
-  "await robot.gripper('close')", 'learned = robot.color()', 'if robot.is_color(learned):', "if robot.is_color('red'):",
+  "await robot.gripper('open', 1.5)",
+  "await robot.gripper('close', 2)", 'learned = robot.color()', 'if robot.is_color(learned):', "if robot.is_color('red'):",
   'if robot.line_match(0, 1, 1, 0, 0) and robot.sonar_cm() < 30:', 'print(robot.line_read(3))', 'print(robot.sonar_cm())',
   "await robot.turn_wheel('both', 'backward', 0.5, 30)", 'print(robot.battery())',
 ];
